@@ -152,7 +152,7 @@ export function Sidebar({
       </header>
 
       {/* Barra lateral fija en escritorio (lg+) */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:justify-between lg:border-r lg:border-stone-900/10 lg:bg-[#F0EDE6] lg:px-4 lg:py-6 no-print">
+      <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto lg:w-64 lg:shrink-0 lg:flex-col lg:justify-between lg:border-r lg:border-stone-900/10 lg:bg-[#F0EDE6] lg:px-4 lg:py-6 no-print">
         <div className="space-y-6">
           <div className="flex items-center gap-2.5 px-2">
             <SelloMark />

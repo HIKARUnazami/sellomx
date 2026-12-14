@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   Smartphone,
 } from 'lucide-react';
-import { formatIncidentStatus, formatIntentStatus, formatLedgerStatus } from '../lib/labels';
+import { formatIncidentStatus, formatIntentStatus, formatLedgerStatus, formatSessionStatus } from '../lib/labels';
 import {
   DuplicateIncident,
   IntentItem,
@@ -123,6 +123,8 @@ export function ComercioView({
   const ttlPercent = activeIntent ? Math.min(100, Math.max(0, (secondsRemaining / 360) * 100)) : 0;
   const statusPill = activeIntent ? getStatusPill(activeIntent.status) : null;
   const canIssueCharge = role === 'ADMIN_OFFICE' ? Boolean(session) : Boolean(pairedTerminal);
+  const isSessionLocked = Boolean(session && session.status !== 'ACTIVE');
+  const lockedStatusLabel = session ? formatSessionStatus(session.status).label : '';
 
   function handleCopyTracking(key: string) {
     navigator.clipboard?.writeText(key).catch(() => {});
@@ -233,6 +235,17 @@ export function ComercioView({
         >
           <div className="space-y-4">
             <h2 className="text-base font-medium text-[#171614]">Nuevo cobro CoDi</h2>
+
+            {isSessionLocked && (
+              <div className="rounded-lg border border-[#B91C1C]/30 bg-[#FEF2F2] p-3 text-xs text-[#B91C1C] space-y-1">
+                <p className="font-semibold">Cobros bloqueados ({lockedStatusLabel})</p>
+                <p className="leading-relaxed">
+                  {role === 'ADMIN_OFFICE'
+                    ? 'Esta cuenta está bloqueada. Ningún equipo puede generar cobros CoDi hasta iniciar una nueva sesión.'
+                    : 'Esta terminal fue revocada por la oficina. Cualquier intento de cobro será rechazado por el servidor.'}
+                </p>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-1 rounded-lg border border-stone-900/10 bg-[#EFECE5] p-1">
               <button
@@ -351,10 +364,22 @@ export function ComercioView({
 
           <button
             type="submit"
-            disabled={loading || !canIssueCharge}
-            className="h-11 w-full rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] active:scale-[0.99] transition-[background-color,transform] ease-sellomx disabled:opacity-40"
+            disabled={loading || !canIssueCharge || (isSessionLocked && role === 'ADMIN_OFFICE')}
+            className={
+              isSessionLocked && role === 'ADMIN_OFFICE'
+                ? 'h-11 w-full rounded-lg bg-[#B91C1C] px-4 text-sm font-medium text-white disabled:opacity-60'
+                : isSessionLocked && role === 'FIELD_TERMINAL'
+                ? 'h-11 w-full rounded-lg border border-[#B91C1C]/40 bg-[#FEF2F2] px-4 text-sm font-medium text-[#B91C1C] hover:bg-red-100/70 transition-colors ease-sellomx disabled:opacity-40'
+                : 'h-11 w-full rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] active:scale-[0.99] transition-[background-color,transform] ease-sellomx disabled:opacity-40'
+            }
           >
-            {loading ? 'Creando cobro...' : 'Crear cobro CoDi (6 minutos)'}
+            {loading
+              ? 'Creando cobro...'
+              : isSessionLocked && role === 'ADMIN_OFFICE'
+              ? `Cobros bloqueados (${lockedStatusLabel})`
+              : isSessionLocked && role === 'FIELD_TERMINAL'
+              ? 'Probar cobro con terminal bloqueada'
+              : 'Crear cobro CoDi (6 minutos)'}
           </button>
         </form>
 

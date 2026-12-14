@@ -339,7 +339,11 @@ export function EscudoView({
               disabled={loading}
               className="h-11 w-full rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] active:scale-[0.99] transition-[background-color,transform] ease-sellomx disabled:opacity-50"
             >
-              {loading ? 'Creando llave de respaldo...' : 'Activar protección y crear llave de respaldo'}
+              {loading
+                ? 'Creando llave de respaldo...'
+                : session && vault
+                ? 'Crear nueva sesión y nueva llave de respaldo'
+                : 'Activar protección y crear llave de respaldo'}
             </button>
             <p className="text-center text-[11px] text-[#78716C]">
               Cifrado local en tu navegador · tu contraseña nunca sale de este dispositivo
@@ -526,11 +530,16 @@ export function EscudoView({
             {pairedTerminal?.pairingPayload && (
               <div className="rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-[#171614]">Acceso listo: {pairedTerminal.terminalLabel}</p>
+                  <p className={`text-xs font-medium ${session.status !== 'ACTIVE' ? 'text-[#B91C1C]' : 'text-[#171614]'}`}>
+                    {session.status !== 'ACTIVE'
+                      ? `Acceso revocado: ${pairedTerminal.terminalLabel}`
+                      : `Acceso listo: ${pairedTerminal.terminalLabel}`}
+                  </p>
                   <button
                     type="button"
+                    disabled={presentationMode}
                     onClick={() => setRevealPairingCode((v) => !v)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-stone-900/15 bg-white px-2.5 text-[11px] font-medium text-[#57534E] hover:text-[#171614]"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-stone-900/15 bg-white px-2.5 text-[11px] font-medium text-[#57534E] hover:text-[#171614] disabled:cursor-not-allowed disabled:opacity-75"
                   >
                     {revealPairingCode && !presentationMode ? (
                       <>

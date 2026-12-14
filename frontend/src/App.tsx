@@ -188,6 +188,7 @@ export default function App() {
     es.addEventListener('session_revoked', (ev) => {
       const msg = JSON.parse((ev as MessageEvent).data) as { sessionId: string; status: string };
       setSession((prev) => (prev && prev.sessionId === msg.sessionId ? { ...prev, status: msg.status } : prev));
+      setActiveIntent((prev) => (prev && prev.status === 'PENDING' ? { ...prev, status: 'BLOCKED_REVOKED' } : prev));
       refreshIntents();
       const statusText = formatSessionStatus(msg.status).label.toLowerCase();
       setBanner({
@@ -442,6 +443,8 @@ export default function App() {
       const rawMsg = (err as Error).message;
       if (rawMsg.includes('protocolo de seguridad')) {
         setSession((prev) => (prev ? { ...prev, status: 'DURESS_LOCKED' } : prev));
+        setDuressCheckPin('');
+        setActiveIntent((prev) => (prev && prev.status === 'PENDING' ? { ...prev, status: 'BLOCKED_REVOKED' } : prev));
       }
       setBanner({ type: 'err', text: formatFriendlyError(rawMsg) });
     } finally {
@@ -483,6 +486,7 @@ export default function App() {
         }
       );
       setSession({ ...session, status: res.status });
+      setActiveIntent((prev) => (prev && prev.status === 'PENDING' ? { ...prev, status: 'BLOCKED_REVOKED' } : prev));
       setKsPassphrase('');
       refreshIntents();
       setBanner({
@@ -556,7 +560,7 @@ export default function App() {
             {banner && (
               <div
                 role="status"
-                className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+                className={`sticky top-3 z-30 shadow-md flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
                   banner.type === 'ok'
                     ? 'border-[#0F5132]/25 bg-[#ECF5F0] text-[#0F5132]'
                     : banner.type === 'warn'
