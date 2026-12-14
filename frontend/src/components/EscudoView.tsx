@@ -192,7 +192,7 @@ export function EscudoView({
             Gerente y Seguridad
           </h1>
           <p className="mt-1 text-sm text-[#57534E]">
-            Configura tu perfil de caja, resguarda tu llave `.sellokey`, audita comprobantes CEP y ejecuta bloqueos de emergencia
+            Configura tu perfil de caja, resguarda tu llave de respaldo .sellokey, audita comprobantes CEP y ejecuta bloqueos de emergencia
           </p>
         </div>
 

@@ -78,8 +78,9 @@ interface ComercioViewProps {
 
 type CashMode = 'EXPRESS' | 'SPLIT' | 'TOPUP';
 
-const EXPRESS_AMOUNTS = ['0.01', '50', '150', '350', '500'];
+const EXPRESS_AMOUNTS = ['0.01', '100', '250', '500', '1000'];
 const TOPUP_AMOUNTS = ['100', '250', '500', '1000'];
+const EXPRESS_TIP_PRESETS = [0, 10, 15];
 const TIP_OPTIONS = [0, 10, 15, 20];
 const EQUAL_SPLIT_OPTIONS = [2, 3, 4, 5, 6];
 
@@ -149,6 +150,8 @@ export function ComercioView({
 
   // Express tip state (only active when businessProfile === 'RESTAURANT')
   const [expressTipPct, setExpressTipPct] = useState<number>(0);
+  const [expressTipMode, setExpressTipMode] = useState<'PRESET' | 'CUSTOM'>('PRESET');
+  const [expressCustomTip, setExpressCustomTip] = useState<string>('18');
 
   // Split-bill state
   const [splitMesa, setSplitMesa] = useState('Mesa 12');
@@ -161,7 +164,7 @@ export function ComercioView({
   // Top-up / on-demand reload state
   const [topupAmount, setTopupAmount] = useState('250');
   const [topupCustomAmount, setTopupCustomAmount] = useState('');
-  const [topupFolio, setTopupFolio] = useState('Abono mostrador #01');
+  const [topupFolio, setTopupFolio] = useState('CTA-204');
 
   useEffect(() => {
     const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
@@ -169,7 +172,14 @@ export function ComercioView({
   }, []);
 
   // Reset tip when switching away from restaurant mode
-  const effectiveExpressTip = businessProfile === 'RESTAURANT' ? expressTipPct : 0;
+  const parsedCustomTip = Number(expressCustomTip);
+  const activeExpressTip =
+    expressTipMode === 'CUSTOM'
+      ? Number.isFinite(parsedCustomTip)
+        ? Math.min(100, Math.max(0, parsedCustomTip))
+        : 0
+      : expressTipPct;
+  const effectiveExpressTip = businessProfile === 'RESTAURANT' ? activeExpressTip : 0;
   const effectiveSplitTip = businessProfile === 'RESTAURANT' ? splitTipPct : 0;
 
   const expressCalc = useMemo(() => {
@@ -554,45 +564,80 @@ export function ComercioView({
                           : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
                       }`}
                     >
-                      ${val}
+                      ${val === '1000' ? '1,000' : val}
                     </button>
                   ))}
                 </div>
               </div>
 
               {businessProfile === 'RESTAURANT' && (
-                <div>
-                  <span className="block text-xs font-medium text-[#57534E] mb-1.5">
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-[#57534E]">
                     Propina sugerida (calculada en centavos exactos)
                   </span>
                   <div className="grid grid-cols-4 gap-1.5">
-                    {TIP_OPTIONS.map((pct) => (
+                    {EXPRESS_TIP_PRESETS.map((pct) => (
                       <button
                         key={pct}
                         type="button"
-                        onClick={() => setExpressTipPct(pct)}
+                        onClick={() => {
+                          setExpressTipMode('PRESET');
+                          setExpressTipPct(pct);
+                        }}
                         className={`h-8 rounded-lg border font-mono text-xs tabular-nums transition-colors ease-sellomx ${
-                          expressTipPct === pct
+                          expressTipMode === 'PRESET' && expressTipPct === pct
                             ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
                             : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
                         }`}
                       >
-                        {pct === 0 ? 'Sin' : `${pct}%`}
+                        {pct}%
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => setExpressTipMode('CUSTOM')}
+                      className={`h-8 rounded-lg border text-xs font-medium transition-colors ease-sellomx ${
+                        expressTipMode === 'CUSTOM'
+                          ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
+                          : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
+                      }`}
+                    >
+                      Otra
+                    </button>
                   </div>
-                  {expressCalc.tipCents > 0 && (
-                    <p className="mt-1.5 text-xs text-[#0F5132] font-mono tabular-nums">
-                      Propina: ${centsToMxn(expressCalc.tipCents).toFixed(2)} · Total a cobrar: $
-                      {expressCalc.totalMxn.toFixed(2)} MXN
-                    </p>
+                  {expressTipMode === 'CUSTOM' && (
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="express-custom-tip" className="text-xs text-[#57534E]">
+                        Propina (%):
+                      </label>
+                      <input
+                        id="express-custom-tip"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="1"
+                        value={expressCustomTip}
+                        onChange={(e) => setExpressCustomTip(e.target.value)}
+                        className="h-8 w-24 rounded-md border border-stone-900/15 bg-[#FAFAF7] px-2.5 font-mono text-xs text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                      />
+                    </div>
                   )}
+                </div>
+              )}
+
+              {expressCalc.subtotalCents > 0 && (
+                <div className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0]/70 px-3 py-2 font-mono text-xs text-[#0F5132] tabular-nums">
+                  {businessProfile === 'RESTAURANT'
+                    ? `Consumo: $${centsToMxn(expressCalc.subtotalCents).toFixed(2)} + Propina: $${centsToMxn(
+                        expressCalc.tipCents
+                      ).toFixed(2)} = Total: $${expressCalc.totalMxn.toFixed(2)} MXN · 0% comisión`
+                    : `Total a cobrar: $${expressCalc.totalMxn.toFixed(2)} MXN · 0% comisión`}
                 </div>
               )}
 
               <div>
                 <label htmlFor="express-concept" className="block text-xs font-medium text-[#57534E] mb-1">
-                  Mesa o folio del pedido (máx. 40 caracteres)
+                  Mesa / Pedido / Caja (máx. 40 caracteres)
                 </label>
                 <input
                   id="express-concept"
@@ -856,7 +901,7 @@ export function ComercioView({
                           : 'border-stone-900/15 bg-[#FAFAF7] text-[#171614] hover:bg-[#EFECE5]'
                       }`}
                     >
-                      ${val}
+                      ${val === '1000' ? '1,000' : val}
                     </button>
                   ))}
                   <button
@@ -895,7 +940,7 @@ export function ComercioView({
 
               <div>
                 <label htmlFor="topup-folio" className="block text-xs font-medium text-[#57534E] mb-1">
-                  Folio, ticket o línea (máx. 40 caracteres)
+                  Folio de cuenta o residente (máx. 40 caracteres)
                 </label>
                 <input
                   id="topup-folio"
@@ -903,14 +948,14 @@ export function ComercioView({
                   maxLength={40}
                   value={topupFolio}
                   onChange={(e) => setTopupFolio(e.target.value)}
-                  placeholder="Abono mostrador #01"
+                  placeholder="Ej. CTA-204 o RES-104"
                   className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-sm text-[#171614]"
                   required
                 />
               </div>
 
               <div className="rounded-xl border border-[#0F5132]/20 bg-[#ECF5F0]/70 p-3 text-xs text-[#0F5132] leading-relaxed">
-                Los pagos llegan directo a tu CLABE mediante la API oficial de Pey. Cero retenciones, cero comisión de terminal.
+                Abono directo a la CLABE del comercio vía CoDi® (API oficial de Pey). Cero custodia de fondos y 0% comisión de terminal.
               </div>
 
               <button

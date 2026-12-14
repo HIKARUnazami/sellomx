@@ -29,7 +29,7 @@ export function GuidedTourBar({
     {
       id: 1,
       title: 'Activa tu negocio y llave de respaldo',
-      hint: 'Elige un giro y crea tu archivo .sellokey',
+      hint: 'Elige un giro y guarda tu llave de respaldo',
       done: Boolean(session && hasVault),
       actionLabel: 'Ir a Gerente',
       onAction: onGoEscudo,

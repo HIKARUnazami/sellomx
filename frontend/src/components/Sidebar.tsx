@@ -281,7 +281,7 @@ export function Sidebar({
             ) : (
               <p className="text-xs leading-relaxed text-[#78716C]">
                 {role === 'ADMIN_OFFICE'
-                  ? 'Activa tu negocio en Seguridad y respaldos o carga tu archivo .sellokey.'
+                  ? 'Activa tu negocio en Gerente y Seguridad para empezar a cobrar.'
                   : 'Pega el código que te compartió la oficina para empezar a cobrar.'}
               </p>
             )}
