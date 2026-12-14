@@ -20,7 +20,7 @@ Al abrir la aplicación web, la barra superior **Recorrido interactivo de prueba
 3. Cambia en el menú lateral al perfil **Celular de reparto o caja**, pega el código y pulsa **Conectar celular**. Este perfil opera únicamente dentro del tope autorizado por la oficina y nunca tiene acceso a la llave maestra `.sellokey`.
 
 ### Paso 3: Emitir y confirmar un cobro CoDi® de `$0.01 MXN`
-1. En **Cobros e historial**, elige **Código QR** (o **Aviso al celular** a 10 dígitos), selecciona **`$0.01`** y pulsa **Crear cobro CoDi (2 minutos)**.
+1. En **Cobros e historial**, elige **Código QR** (o **Aviso al celular** a 10 dígitos), selecciona **`$0.01`** y pulsa **Crear cobro CoDi (6 minutos)**.
 2. Escanea el QR desde tu aplicación bancaria CoDi® y confirma el pago de `$0.01 MXN`.
 3. En segundos, el backend valida la firma del webhook de Pey y actualiza la vista en vivo a **Cobro confirmado · Puedes entregar**, registrando la **Clave Banxico (CEP)** en **Historial de cobros verificados**.
 4. Pulsa **Revisar comprobantes** para validar en vivo la integridad criptográfica de toda la bitácora.

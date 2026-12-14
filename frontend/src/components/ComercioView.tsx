@@ -120,7 +120,7 @@ export function ComercioView({
   const duplicateCount = blocks.filter((b) => b.event_status === 'DUPLICATE_FLAGGED').length;
 
   const secondsRemaining = activeIntent ? Math.max(0, activeIntent.expiresAt - nowSec) : 0;
-  const ttlPercent = activeIntent ? Math.min(100, Math.max(0, (secondsRemaining / 120) * 100)) : 0;
+  const ttlPercent = activeIntent ? Math.min(100, Math.max(0, (secondsRemaining / 360) * 100)) : 0;
   const statusPill = activeIntent ? getStatusPill(activeIntent.status) : null;
   const canIssueCharge = role === 'ADMIN_OFFICE' ? Boolean(session) : Boolean(pairedTerminal);
 
@@ -354,7 +354,7 @@ export function ComercioView({
             disabled={loading || !canIssueCharge}
             className="h-11 w-full rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] active:scale-[0.99] transition-[background-color,transform] ease-sellomx disabled:opacity-40"
           >
-            {loading ? 'Creando cobro...' : 'Crear cobro CoDi (2 minutos)'}
+            {loading ? 'Creando cobro...' : 'Crear cobro CoDi (6 minutos)'}
           </button>
         </form>
 

@@ -423,7 +423,7 @@ export default function App() {
           channel,
           amountMxn: Number(amount),
           concept,
-          expirationSeconds: 120,
+          expirationSeconds: 360,
           phoneNumber: channel === 'PUSH' ? phonePush : undefined,
           duressCheckPin: duressCheckPin.trim() || undefined,
         }),

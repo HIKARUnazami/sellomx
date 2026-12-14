@@ -35,6 +35,13 @@ export interface PeyPushResponse {
   simulated: boolean;
 }
 
+const PEY_MIN_EXPIRATION_SECONDS = 360;
+
+function normalizePeyExpiration(seconds: number): number {
+  if (seconds === 0) return 0;
+  return Math.max(PEY_MIN_EXPIRATION_SECONDS, Math.round(seconds));
+}
+
 export async function createPeyQr(req: PeyQrRequest): Promise<PeyQrResponse> {
   if (!config.peyApiKey || config.peyApiKey.startsWith('reemplaza_')) {
     if (!config.allowLocalSimulation) {
@@ -61,7 +68,7 @@ export async function createPeyQr(req: PeyQrRequest): Promise<PeyQrResponse> {
   const body: Record<string, unknown> = {
     amount: req.amount,
     concept: req.concept,
-    expiration: req.expiration,
+    expiration: normalizePeyExpiration(req.expiration),
     numRef: req.numRef,
     generateImage: req.generateImage ?? false,
     metadata: req.metadata || {},
@@ -119,7 +126,7 @@ export async function createPeyPush(req: PeyPushRequest): Promise<PeyPushRespons
     phoneNumber: req.phoneNumber,
     amount: req.amount,
     concept: req.concept,
-    expiration: req.expiration,
+    expiration: normalizePeyExpiration(req.expiration),
     numRef: req.numRef,
     metadata: req.metadata || {},
   };

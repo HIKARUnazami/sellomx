@@ -402,7 +402,7 @@ async function setup() {
     channel: z.enum(['QR', 'PUSH']),
     amountMxn: z.number().min(0.01).max(8000),
     concept: z.string().min(2).max(40),
-    expirationSeconds: z.number().int().min(30).max(600).default(120),
+    expirationSeconds: z.number().int().min(30).max(3600).default(360),
     phoneNumber: z.string().regex(/^\d{10}$/).optional(),
     duressCheckPin: z.string().optional(),
   });
@@ -512,7 +512,10 @@ async function setup() {
     }
 
     const intentId = ulid();
-    const expiresAt = now + parsed.data.expirationSeconds;
+    const effectiveExpiration = config.allowLocalSimulation
+      ? parsed.data.expirationSeconds
+      : Math.max(360, parsed.data.expirationSeconds);
+    const expiresAt = now + effectiveExpiration;
     const numRef = String(Math.floor(100000 + Math.random() * 899999));
     const nonceHex = generateNonceHex(32);
 
@@ -532,7 +535,7 @@ async function setup() {
       const qrRes = await createPeyQr({
         amount: parsed.data.amountMxn,
         concept: parsed.data.concept,
-        expiration: parsed.data.expirationSeconds,
+        expiration: effectiveExpiration,
         numRef,
         metadata: {
           ephemeralIntentId: intentId,
@@ -547,7 +550,7 @@ async function setup() {
         phoneNumber: parsed.data.phoneNumber!,
         amount: parsed.data.amountMxn,
         concept: parsed.data.concept,
-        expiration: parsed.data.expirationSeconds,
+        expiration: effectiveExpiration,
         numRef,
         metadata: {
           ephemeralIntentId: intentId,
@@ -753,7 +756,7 @@ async function setup() {
       const qrRes = await createPeyQr({
         amount: 0.01,
         concept: nonceConcept,
-        expiration: 300,
+        expiration: 360,
         numRef,
         metadata: {
           recoveryChallengeId: challengeId,
