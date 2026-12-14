@@ -126,18 +126,6 @@ export function Sidebar({
         <nav aria-label="Navegación principal móvil" className="mt-2 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => onTabChange('escudo')}
-            className={`flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors ease-sellomx ${
-              tab === 'escudo'
-                ? 'bg-white text-[#171614] border border-stone-900/10'
-                : 'text-[#57534E] hover:bg-[#E7E3DA] hover:text-[#171614]'
-            }`}
-          >
-            <KeyRound className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-            <span>{role === 'ADMIN_OFFICE' ? 'Seguridad y respaldos' : 'Celular conectado'}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => onTabChange('comercio')}
             className={`flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors ease-sellomx ${
               tab === 'comercio'
@@ -146,7 +134,19 @@ export function Sidebar({
             }`}
           >
             <QrCode className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-            <span>Cobros e historial</span>
+            <span>Caja Rápida</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onTabChange('escudo')}
+            className={`flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors ease-sellomx ${
+              tab === 'escudo'
+                ? 'bg-white text-[#171614] border border-stone-900/10'
+                : 'text-[#57534E] hover:bg-[#E7E3DA] hover:text-[#171614]'
+            }`}
+          >
+            <KeyRound className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+            <span>{role === 'ADMIN_OFFICE' ? 'Gerente y Seguridad' : 'Celular conectado'}</span>
           </button>
         </nav>
       </header>
@@ -195,22 +195,6 @@ export function Sidebar({
             <nav aria-label="Navegación principal" className="space-y-1">
               <button
                 type="button"
-                onClick={() => onTabChange('escudo')}
-                className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors ease-sellomx ${
-                  tab === 'escudo'
-                    ? 'bg-white font-medium text-[#171614] border border-stone-900/10'
-                    : 'text-[#57534E] hover:bg-[#E7E3DA] hover:text-[#171614]'
-                }`}
-              >
-                <KeyRound
-                  className={`h-4 w-4 shrink-0 ${tab === 'escudo' ? 'text-[#0F5132]' : 'text-[#78716C]'}`}
-                  strokeWidth={1.5}
-                />
-                <span>{role === 'ADMIN_OFFICE' ? 'Seguridad y respaldos' : 'Celular conectado'}</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => onTabChange('comercio')}
                 className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors ease-sellomx ${
                   tab === 'comercio'
@@ -222,7 +206,23 @@ export function Sidebar({
                   className={`h-4 w-4 shrink-0 ${tab === 'comercio' ? 'text-[#0F5132]' : 'text-[#78716C]'}`}
                   strokeWidth={1.5}
                 />
-                <span>Cobros e historial</span>
+                <span>Caja Rápida</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onTabChange('escudo')}
+                className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition-colors ease-sellomx ${
+                  tab === 'escudo'
+                    ? 'bg-white font-medium text-[#171614] border border-stone-900/10'
+                    : 'text-[#57534E] hover:bg-[#E7E3DA] hover:text-[#171614]'
+                }`}
+              >
+                <KeyRound
+                  className={`h-4 w-4 shrink-0 ${tab === 'escudo' ? 'text-[#0F5132]' : 'text-[#78716C]'}`}
+                  strokeWidth={1.5}
+                />
+                <span>{role === 'ADMIN_OFFICE' ? 'Gerente y Seguridad' : 'Celular conectado'}</span>
               </button>
             </nav>
           </div>

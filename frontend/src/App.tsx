@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import {
@@ -25,8 +25,10 @@ import {
   signKillSwitchWithColdKey,
 } from './lib/coldKeyCrypto';
 import { formatActorLabel, formatFriendlyError, formatSessionStatus } from './lib/labels';
+import { playSettledChime } from './lib/sound';
 import {
   BannerState,
+  BusinessProfile,
   ColdKeyFilePayload,
   DuplicateIncident,
   IntentItem,
@@ -46,7 +48,11 @@ import { GuidedTourBar } from './components/GuidedTourBar';
 
 export default function App() {
   const [role, setRole] = useState<UserRole>('ADMIN_OFFICE');
-  const [tab, setTab] = useState<'escudo' | 'comercio'>('escudo');
+  const [tab, setTab] = useState<'escudo' | 'comercio'>('comercio');
+  const [businessProfile, setBusinessProfile] = useState<BusinessProfile>('RESTAURANT');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const soundEnabledRef = useRef<boolean>(true);
+  soundEnabledRef.current = soundEnabled;
   const [mode, setMode] = useState<string>('CONECTANDO');
   const [sseConnected, setSseConnected] = useState(false);
   const [presentationMode, setPresentationMode] = useState(true);
@@ -164,6 +170,9 @@ export default function App() {
       });
 
       if (msg.ledgerStatus === 'SETTLED') {
+        if (soundEnabledRef.current) {
+          playSettledChime();
+        }
         setBanner({
           type: 'ok',
           text: `Cobro confirmado ($${msg.amountMxn.toFixed(2)} MXN) · Clave Banxico (CEP): ${msg.trackingKeySpei}`,
@@ -200,6 +209,20 @@ export default function App() {
 
     return () => es.close();
   }, [refreshIncidents, refreshIntents, refreshLedger]);
+
+  const hasPendingOrders = useMemo(
+    () => recentIntents.some((i) => i.status === 'PENDING') || activeIntent?.status === 'PENDING',
+    [recentIntents, activeIntent]
+  );
+
+  useEffect(() => {
+    if (!hasPendingOrders) return;
+    const timer = window.setInterval(() => {
+      refreshIntents();
+      refreshLedger();
+    }, 2800);
+    return () => window.clearInterval(timer);
+  }, [hasPendingOrders, refreshIntents, refreshLedger]);
 
   function handleRoleChange(nextRole: UserRole) {
     setRole(nextRole);
@@ -397,6 +420,73 @@ export default function App() {
     }
   }
 
+  async function handleCreateDirectIntents(
+    items: Array<{ channel: 'QR' | 'PUSH'; amountMxn: number; concept: string; phoneNumber?: string }>
+  ): Promise<IntentItem[]> {
+    const targetSessionId = role === 'FIELD_TERMINAL' ? pairedTerminal?.sessionId : session?.sessionId;
+    if (!targetSessionId) {
+      setBanner({
+        type: 'warn',
+        text:
+          role === 'FIELD_TERMINAL'
+            ? 'Primero conecta este celular con el código de la oficina'
+            : 'Primero activa tu negocio en Gerente y Seguridad',
+      });
+      return [];
+    }
+    setLoading(true);
+    setBanner(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (role === 'FIELD_TERMINAL' && pairedTerminal?.terminalSecret) {
+        headers.Authorization = `Bearer ${pairedTerminal.terminalSecret}`;
+      }
+      const created: IntentItem[] = [];
+      for (const item of items) {
+        const intent = await apiRequest<IntentItem>('/api/intents', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            sessionId: targetSessionId,
+            channel: item.channel,
+            amountMxn: Number(item.amountMxn),
+            concept: item.concept,
+            expirationSeconds: 360,
+            phoneNumber: item.channel === 'PUSH' ? item.phoneNumber : undefined,
+            duressCheckPin: duressCheckPin.trim() || undefined,
+          }),
+        });
+        created.push(intent);
+      }
+      if (created.length > 0) {
+        setActiveIntent(created[0]);
+      }
+      setDuressCheckPin('');
+      await refreshIntents();
+      setBanner({
+        type: 'ok',
+        text:
+          created.length > 1
+            ? `${created.length} cobros CoDi generados en paralelo para tu mesa`
+            : created[0]?.channel === 'PUSH'
+            ? 'Aviso de cobro enviado al celular del cliente'
+            : 'Código QR listo. Muéstralo a tu cliente para recibir el pago',
+      });
+      return created;
+    } catch (err) {
+      const rawMsg = (err as Error).message;
+      if (rawMsg.includes('protocolo de seguridad')) {
+        setSession((prev) => (prev ? { ...prev, status: 'DURESS_LOCKED' } : prev));
+        setDuressCheckPin('');
+        setActiveIntent((prev) => (prev && prev.status === 'PENDING' ? { ...prev, status: 'BLOCKED_REVOKED' } : prev));
+      }
+      setBanner({ type: 'err', text: formatFriendlyError(rawMsg) });
+      return [];
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleCreateIntent(e: React.FormEvent) {
     e.preventDefault();
     const targetSessionId = role === 'FIELD_TERMINAL' ? pairedTerminal?.sessionId : session?.sessionId;
@@ -406,7 +496,7 @@ export default function App() {
         text:
           role === 'FIELD_TERMINAL'
             ? 'Primero conecta este celular con el código de la oficina'
-            : 'Primero activa tu negocio en Seguridad y respaldos',
+            : 'Primero activa tu negocio en Gerente y Seguridad',
       });
       return;
     }
@@ -613,6 +703,8 @@ export default function App() {
               <EscudoView
                 role={role}
                 presentationMode={presentationMode}
+                businessProfile={businessProfile}
+                onBusinessProfileChange={setBusinessProfile}
                 sectors={sectors}
                 selectedSectorId={selectedSectorId}
                 onSelectSector={handleSelectSector}
@@ -644,6 +736,12 @@ export default function App() {
                 onRegisterGuardian={handleRegisterGuardian}
                 onPairTerminal={handlePairTerminal}
                 pairedTerminal={pairedTerminal}
+                blocks={blocks}
+                integrity={integrity}
+                onRefreshLedger={refreshLedger}
+                onDownloadShiftCutCsv={handleDownloadShiftCutCsv}
+                incidents={incidents}
+                onResolveIncident={handleResolveIncident}
                 onGoComercio={() => setTab('comercio')}
                 loading={loading}
               />
@@ -651,6 +749,9 @@ export default function App() {
               <ComercioView
                 role={role}
                 mode={mode}
+                businessProfile={businessProfile}
+                soundEnabled={soundEnabled}
+                onToggleSound={() => setSoundEnabled((v) => !v)}
                 session={session}
                 pairedTerminal={pairedTerminal}
                 onBindPairingPayload={handleBindPairingPayload}
@@ -665,7 +766,11 @@ export default function App() {
                 duressCheckPin={duressCheckPin}
                 onDuressCheckPinChange={setDuressCheckPin}
                 onCreateIntent={handleCreateIntent}
+                onCreateDirectIntents={handleCreateDirectIntents}
                 activeIntent={activeIntent}
+                onSelectActiveIntent={setActiveIntent}
+                recentIntents={recentIntents}
+                onRefreshIntents={refreshIntents}
                 onSimulateWebhook={handleSimulateWebhook}
                 blocks={blocks}
                 integrity={integrity}

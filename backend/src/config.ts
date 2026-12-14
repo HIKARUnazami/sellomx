@@ -21,6 +21,6 @@ export const config = {
   recoveryTimelockSeconds: Number(
     process.env.RECOVERY_TIMELOCK_SECONDS || (allowLocalSimulation ? 60 : 43200)
   ),
-  rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 60),
+  rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 240),
   rateLimitSensitiveMax: Number(process.env.RATE_LIMIT_SENSITIVE_MAX || 10),
 };

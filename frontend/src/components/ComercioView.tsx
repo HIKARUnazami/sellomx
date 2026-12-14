@@ -1,18 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Check,
   CheckCircle2,
-  ChevronDown,
   Copy,
   Download,
-  FileCheck2,
+  Maximize2,
+  Plus,
   QrCode,
+  RefreshCw,
   ShieldAlert,
   Smartphone,
+  Split,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Wallet,
+  X,
+  Zap,
 } from 'lucide-react';
-import { formatIncidentStatus, formatIntentStatus, formatLedgerStatus, formatSessionStatus } from '../lib/labels';
 import {
+  buildCompactConcept,
+  calculateTipAndTotalCents,
+  centsToMxn,
+  mxnToCents,
+  splitAmountEquallyCents,
+} from '../lib/splitMath';
+import { formatIntentStatus, formatSessionStatus } from '../lib/labels';
+import {
+  BusinessProfile,
   DuplicateIncident,
   IntentItem,
   LedgerBlock,
@@ -25,6 +41,9 @@ import {
 interface ComercioViewProps {
   role: UserRole;
   mode: string;
+  businessProfile: BusinessProfile;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
   session: SessionState | null;
   pairedTerminal: PairedTerminalData | null;
   onBindPairingPayload: (rawPayload: string) => void;
@@ -39,7 +58,13 @@ interface ComercioViewProps {
   duressCheckPin: string;
   onDuressCheckPinChange: (v: string) => void;
   onCreateIntent: (e: React.FormEvent) => void;
+  onCreateDirectIntents: (
+    items: Array<{ channel: 'QR' | 'PUSH'; amountMxn: number; concept: string; phoneNumber?: string }>
+  ) => Promise<IntentItem[]>;
   activeIntent: IntentItem | null;
+  onSelectActiveIntent: (intent: IntentItem | null) => void;
+  recentIntents: IntentItem[];
+  onRefreshIntents: () => void;
   onSimulateWebhook: (kind: 'SETTLED' | 'DUPLICATE') => void;
   blocks: LedgerBlock[];
   integrity: LedgerIntegrity;
@@ -51,7 +76,12 @@ interface ComercioViewProps {
   onGoEscudo: () => void;
 }
 
-const QUICK_AMOUNTS = ['0.01', '25.00', '100.00'];
+type CashMode = 'EXPRESS' | 'SPLIT' | 'TOPUP';
+
+const EXPRESS_AMOUNTS = ['0.01', '50', '150', '350', '500'];
+const TOPUP_AMOUNTS = ['100', '250', '500', '1000'];
+const TIP_OPTIONS = [0, 10, 15, 20];
+const EQUAL_SPLIT_OPTIONS = [2, 3, 4, 5, 6];
 
 function formatCountdown(secondsLeft: number): string {
   const clamped = Math.max(0, secondsLeft);
@@ -60,26 +90,32 @@ function formatCountdown(secondsLeft: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function getStatusPill(status: string): { label: string; classes: string } {
-  const label = formatIntentStatus(status);
-  switch (status) {
-    case 'SETTLED':
-    case 'CLABE_RECOVERY_VERIFIED':
-      return { label, classes: 'border-[#0F5132]/25 bg-[#ECF5F0] text-[#0F5132]' };
-    case 'DUPLICATE_FLAGGED':
-      return { label, classes: 'border-[#B45309]/25 bg-[#FFFBEB] text-[#B45309]' };
-    case 'BLOCKED_REVOKED':
-      return { label, classes: 'border-[#B91C1C]/25 bg-[#FEF2F2] text-[#B91C1C]' };
-    case 'EXPIRED':
-      return { label, classes: 'border-stone-900/15 bg-[#EFECE5] text-[#57534E]' };
-    default:
-      return { label, classes: 'border-stone-900/15 bg-[#FAFAF7] text-[#57534E]' };
+function formatCdmxTime(unixSec: number): string {
+  try {
+    return new Intl.DateTimeFormat('es-MX', {
+      timeZone: 'America/Mexico_City',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(unixSec * 1000));
+  } catch {
+    return '--:--:--';
   }
+}
+
+function abbreviateCep(cep?: string | null): string {
+  if (!cep) return 'CEP registrado';
+  if (cep.length <= 16) return cep;
+  return `${cep.slice(0, 8)}…${cep.slice(-8)}`;
 }
 
 export function ComercioView({
   role,
   mode,
+  businessProfile,
+  soundEnabled,
+  onToggleSound,
   session,
   pairedTerminal,
   onBindPairingPayload,
@@ -93,639 +129,1121 @@ export function ComercioView({
   onPhonePushChange,
   duressCheckPin,
   onDuressCheckPinChange,
-  onCreateIntent,
+  onCreateDirectIntents,
   activeIntent,
+  onSelectActiveIntent,
+  recentIntents,
+  onRefreshIntents,
   onSimulateWebhook,
   blocks,
-  integrity,
   onRefreshLedger,
   onDownloadShiftCutCsv,
-  incidents,
-  onResolveIncident,
   loading,
   onGoEscudo,
 }: ComercioViewProps) {
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
-  const [ledgerView, setLedgerView] = useState<'chain' | 'table'>('chain');
-  const [showDuressTester, setShowDuressTester] = useState(false);
-  const [copiedTracking, setCopiedTracking] = useState<string | null>(null);
+  const [cashMode, setCashMode] = useState<CashMode>('EXPRESS');
   const [pairingInput, setPairingInput] = useState('');
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [modalIntent, setModalIntent] = useState<IntentItem | null>(null);
+
+  // Express tip state (only active when businessProfile === 'RESTAURANT')
+  const [expressTipPct, setExpressTipPct] = useState<number>(0);
+
+  // Split-bill state
+  const [splitMesa, setSplitMesa] = useState('Mesa 12');
+  const [splitTotalInput, setSplitTotalInput] = useState('600.00');
+  const [splitTipPct, setSplitTipPct] = useState<number>(10);
+  const [splitType, setSplitType] = useState<'EQUAL' | 'CUSTOM'>('EQUAL');
+  const [splitParts, setSplitParts] = useState<number>(3);
+  const [customShares, setCustomShares] = useState<string[]>(['300.00', '300.00']);
+
+  // Top-up / on-demand reload state
+  const [topupAmount, setTopupAmount] = useState('250');
+  const [topupCustomAmount, setTopupCustomAmount] = useState('');
+  const [topupFolio, setTopupFolio] = useState('Abono mostrador #01');
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  const settledBlocks = blocks.filter((b) => b.event_status === 'SETTLED');
-  const settledTotalMxn = settledBlocks.reduce((acc, b) => acc + b.amount_mxn, 0);
-  const duplicateCount = blocks.filter((b) => b.event_status === 'DUPLICATE_FLAGGED').length;
+  // Reset tip when switching away from restaurant mode
+  const effectiveExpressTip = businessProfile === 'RESTAURANT' ? expressTipPct : 0;
+  const effectiveSplitTip = businessProfile === 'RESTAURANT' ? splitTipPct : 0;
 
-  const secondsRemaining = activeIntent ? Math.max(0, activeIntent.expiresAt - nowSec) : 0;
-  const ttlPercent = activeIntent ? Math.min(100, Math.max(0, (secondsRemaining / 360) * 100)) : 0;
-  const statusPill = activeIntent ? getStatusPill(activeIntent.status) : null;
-  const canIssueCharge = role === 'ADMIN_OFFICE' ? Boolean(session) : Boolean(pairedTerminal);
-  const isSessionLocked = Boolean(session && session.status !== 'ACTIVE');
-  const lockedStatusLabel = session ? formatSessionStatus(session.status).label : '';
+  const expressCalc = useMemo(() => {
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num <= 0) {
+      return { subtotalCents: 0, tipCents: 0, totalCents: 0, totalMxn: 0 };
+    }
+    try {
+      return calculateTipAndTotalCents(num, effectiveExpressTip);
+    } catch {
+      return { subtotalCents: 0, tipCents: 0, totalCents: 0, totalMxn: 0 };
+    }
+  }, [amount, effectiveExpressTip]);
 
-  function handleCopyTracking(key: string) {
-    navigator.clipboard?.writeText(key).catch(() => {});
-    setCopiedTracking(key);
-    window.setTimeout(() => setCopiedTracking((prev) => (prev === key ? null : prev)), 1500);
+  const splitCalc = useMemo(() => {
+    const num = Number(splitTotalInput);
+    if (!Number.isFinite(num) || num <= 0) {
+      return {
+        subtotalCents: 0,
+        tipCents: 0,
+        totalCents: 0,
+        totalMxn: 0,
+        equalPartsCents: [] as number[],
+        customAssignedCents: 0,
+        remainingCents: 0,
+      };
+    }
+    try {
+      const base = calculateTipAndTotalCents(num, effectiveSplitTip);
+      const equalPartsCents = base.totalCents > 0 ? splitAmountEquallyCents(base.totalCents, splitParts) : [];
+      const customAssignedCents = customShares.reduce((sum, v) => {
+        const parsed = Number(v);
+        if (!Number.isFinite(parsed) || parsed <= 0) return sum;
+        return sum + mxnToCents(parsed);
+      }, 0);
+      return {
+        ...base,
+        equalPartsCents,
+        customAssignedCents,
+        remainingCents: base.totalCents - customAssignedCents,
+      };
+    } catch {
+      return {
+        subtotalCents: 0,
+        tipCents: 0,
+        totalCents: 0,
+        totalMxn: 0,
+        equalPartsCents: [],
+        customAssignedCents: 0,
+        remainingCents: 0,
+      };
+    }
+  }, [splitTotalInput, effectiveSplitTip, splitParts, customShares]);
+
+  const settledTotalMxn = useMemo(
+    () =>
+      blocks
+        .filter((b) => b.event_status === 'SETTLED')
+        .reduce((acc, b) => acc + b.amount_mxn, 0),
+    [blocks]
+  );
+
+  // Map settled & duplicate blocks to intents by codiQrId so every card on Tablero Vivo shows live CEP & release status
+  const blockByQrId = useMemo(() => {
+    const map = new Map<string, LedgerBlock>();
+    for (const blk of blocks) {
+      const existing = map.get(blk.codi_qr_id);
+      // Prefer DUPLICATE_FLAGGED alert if present alongside SETTLED, or keep latest SETTLED
+      if (!existing || blk.event_status === 'DUPLICATE_FLAGGED') {
+        map.set(blk.codi_qr_id, blk);
+      }
+    }
+    return map;
+  }, [blocks]);
+
+  // Unified list of live operations (active intents + any historical settled blocks not in recentIntents)
+  const boardEntries = useMemo(() => {
+    const seenQrIds = new Set<string>();
+    const items: Array<{
+      id: string;
+      codiQrId: string;
+      concept: string;
+      amountMxn: number;
+      channel: string;
+      status: string;
+      expiresAt?: number;
+      createdAt: number;
+      cep?: string | null;
+      intentRef?: IntentItem;
+    }> = [];
+
+    for (const intent of recentIntents) {
+      seenQrIds.add(intent.codiQrId);
+      const blk = blockByQrId.get(intent.codiQrId);
+      items.push({
+        id: intent.intentId,
+        codiQrId: intent.codiQrId,
+        concept: intent.concept,
+        amountMxn: intent.amountMxn,
+        channel: intent.channel,
+        status: blk?.event_status === 'DUPLICATE_FLAGGED' ? 'DUPLICATE_FLAGGED' : intent.status,
+        expiresAt: intent.expiresAt,
+        createdAt: intent.createdAt ?? Math.floor(Date.now() / 1000),
+        cep: blk?.tracking_key_spei ?? null,
+        intentRef: intent,
+      });
+    }
+
+    for (const blk of blocks) {
+      if (seenQrIds.has(blk.codi_qr_id)) continue;
+      items.push({
+        id: `blk-${blk.block_index}-${blk.codi_qr_id}`,
+        codiQrId: blk.codi_qr_id,
+        concept: 'Cobro CoDi confirmado',
+        amountMxn: blk.amount_mxn,
+        channel: 'QR',
+        status: blk.event_status,
+        createdAt: blk.created_at,
+        cep: blk.tracking_key_spei,
+      });
+    }
+
+    return items.slice(0, 24);
+  }, [recentIntents, blocks, blockByQrId]);
+
+  const canOperate =
+    (role === 'ADMIN_OFFICE' && session?.status === 'ACTIVE') ||
+    (role === 'FIELD_TERMINAL' && Boolean(pairedTerminal) && (!session || session.status === 'ACTIVE'));
+
+  const handleCopy = (id: string, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+  };
+
+  async function submitExpress(e: React.FormEvent) {
+    e.preventDefault();
+    if (expressCalc.totalMxn <= 0) return;
+    const tipSuffix = effectiveExpressTip > 0 ? ` (+${effectiveExpressTip}%)` : '';
+    const finalConcept = buildCompactConcept(`${concept || 'Cobro rápido'}${tipSuffix}`);
+    await onCreateDirectIntents([
+      {
+        channel,
+        amountMxn: expressCalc.totalMxn,
+        concept: finalConcept,
+        phoneNumber: channel === 'PUSH' ? phonePush : undefined,
+      },
+    ]);
   }
+
+  async function submitSplit(e: React.FormEvent) {
+    e.preventDefault();
+    if (splitCalc.totalCents <= 0) return;
+    const tipLabel = effectiveSplitTip > 0 ? ` +${effectiveSplitTip}%` : '';
+
+    if (splitType === 'EQUAL') {
+      const orders = splitCalc.equalPartsCents.map((cents, idx) => ({
+        channel: 'QR' as const,
+        amountMxn: centsToMxn(cents),
+        concept: buildCompactConcept(`${splitMesa} · ${idx + 1}/${splitParts}${tipLabel}`),
+      }));
+      await onCreateDirectIntents(orders);
+      return;
+    }
+
+    if (splitCalc.remainingCents !== 0) return;
+    const validCustom = customShares
+      .map((s) => Number(s))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (validCustom.length === 0) return;
+
+    const orders = validCustom.map((val, idx) => ({
+      channel: 'QR' as const,
+      amountMxn: Number(val.toFixed(2)),
+      concept: buildCompactConcept(`${splitMesa} · Parte ${idx + 1}${tipLabel}`),
+    }));
+    await onCreateDirectIntents(orders);
+  }
+
+  async function submitTopup(e: React.FormEvent) {
+    e.preventDefault();
+    const chosen = topupAmount === 'OTHER' ? Number(topupCustomAmount) : Number(topupAmount);
+    if (!Number.isFinite(chosen) || chosen <= 0) return;
+    await onCreateDirectIntents([
+      {
+        channel: 'QR',
+        amountMxn: Number(chosen.toFixed(2)),
+        concept: buildCompactConcept(topupFolio, 'Abono CoDi'),
+      },
+    ]);
+  }
+
+  // Pairing gate for street / counter mobile role
+  if (role === 'FIELD_TERMINAL' && !pairedTerminal) {
+    return (
+      <div className="rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 className="text-base font-medium text-[#171614]">Conecta este celular para empezar a cobrar</h1>
+            <p className="mt-1 text-sm text-[#57534E]">
+              Pide el código de acceso en la computadora de Oficina (Gerente y Seguridad) y pégalo aquí.
+            </p>
+          </div>
+          <Smartphone className="h-5 w-5 text-[#0F5132]" strokeWidth={1.5} />
+        </div>
+
+        <textarea
+          value={pairingInput}
+          onChange={(e) => setPairingInput(e.target.value)}
+          rows={3}
+          placeholder="Pega aquí el código de acceso de Oficina…"
+          className="w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] p-3 font-mono text-xs text-[#171614] focus:border-[#0F5132] focus:outline-none"
+        />
+
+        <button
+          type="button"
+          onClick={() => onBindPairingPayload(pairingInput)}
+          className="inline-flex h-10 items-center justify-center rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx"
+        >
+          Conectar celular
+        </button>
+      </div>
+    );
+  }
+
+  const modalCountdown = modalIntent?.expiresAt ? Math.max(0, modalIntent.expiresAt - nowSec) : 0;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-stone-900/10 pb-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-medium leading-[1.15] tracking-[-0.02em] text-[#171614]">
-            {role === 'FIELD_TERMINAL' ? 'Cobros en calle o reparto' : 'Cobros e historial'}
+          <p className="text-xs font-medium text-[#0F5132]">
+            {businessProfile === 'RESTAURANT' ? 'Modo Restaurante · Mesa y propinas' : 'Modo Mostrador · Cobro directo'}
+          </p>
+          <h1 className="mt-0.5 text-[24px] font-semibold tracking-[-0.02em] text-[#171614]">
+            Caja Rápida
           </h1>
           <p className="mt-1 text-sm text-[#57534E]">
-            Códigos CoDi dinámicos contra calcomanías falsas, confirmación ciega en vivo para tu equipo y corte listo para CFDI 4.0
+            Emite cobros en un toque, divide cuentas entre comensales y confirma liberaciones en vivo con CEP de Banxico.
           </p>
         </div>
+
         {!session && role === 'ADMIN_OFFICE' && (
           <button
             type="button"
             onClick={onGoEscudo}
-            className="h-9 rounded-lg border border-stone-900/15 bg-white px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx"
+            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#0F5132] px-4 text-xs font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx"
           >
-            Activar negocio primero
+            <span>Activar caja en Gerente y Seguridad</span>
           </button>
         )}
       </div>
 
-      {role === 'FIELD_TERMINAL' && !pairedTerminal && (
-        <div className="rounded-[14px] border border-stone-900/10 bg-white p-5 space-y-3">
-          <p className="text-sm font-medium text-[#171614]">Conectar este celular con tu oficina</p>
-          <p className="text-xs text-[#57534E]">
-            Pega aquí el código de acceso que te compartió la oficina. Este celular nunca guarda la llave maestra del dueño.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              value={pairingInput}
-              onChange={(e) => setPairingInput(e.target.value)}
-              placeholder="Pega aquí el código de acceso"
-              className="h-9 flex-1 rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-xs text-[#171614]"
-            />
+      {session && session.status !== 'ACTIVE' && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#B91C1C]/25 bg-[#FEF2F2] px-5 py-4"
+        >
+          <div className="flex items-start gap-2.5 text-sm text-[#B91C1C]">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+            <div>
+              <span className="font-medium">Caja detenida ({formatSessionStatus(session.status).label}).</span>{' '}
+              Los nuevos cobros están bloqueados hasta que el gerente reactive la cuenta.
+            </div>
+          </div>
+          {role === 'ADMIN_OFFICE' && (
             <button
               type="button"
-              onClick={() => {
-                onBindPairingPayload(pairingInput);
-                setPairingInput('');
-              }}
-              className="h-9 rounded-lg bg-[#0F5132] px-4 text-xs font-medium text-white hover:bg-[#0B3D26]"
+              onClick={onGoEscudo}
+              className="rounded-lg bg-[#B91C1C] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#991B1B]"
             >
-              Conectar celular
+              Ir a Gerente y Seguridad
             </button>
-          </div>
+          )}
         </div>
       )}
 
-      {/* 3 tarjetas KPI */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-[14px] border border-stone-900/10 bg-white p-5">
-          <p className="text-xs font-medium text-[#57534E]">Total cobrado</p>
-          <p className="mt-2 text-[28px] font-medium leading-none tracking-[-0.02em] text-[#171614] tabular-nums">
-            ${settledTotalMxn.toFixed(2)} <span className="text-sm font-normal text-[#57534E]">MXN</span>
-          </p>
-          <p className="mt-2 text-xs text-[#78716C] tabular-nums">
-            {settledBlocks.length} {settledBlocks.length === 1 ? 'cobro confirmado' : 'cobros confirmados'} · sin comisión
-          </p>
-        </div>
-
-        <div className="rounded-[14px] border border-stone-900/10 bg-white p-5">
-          <p className="text-xs font-medium text-[#57534E]">Pagos repetidos detenidos</p>
-          <p
-            className={`mt-2 text-[28px] font-medium leading-none tracking-[-0.02em] tabular-nums ${
-              duplicateCount > 0 ? 'text-[#B45309]' : 'text-[#171614]'
-            }`}
-          >
-            {duplicateCount}
-          </p>
-          <p className="mt-2 text-xs text-[#78716C]">
-            {duplicateCount > 0 ? 'Entregas duplicadas evitadas' : 'Sin cobros repetidos'}
-          </p>
-        </div>
-
-        <div className="rounded-[14px] border border-stone-900/10 bg-white p-5">
-          <p className="text-xs font-medium text-[#57534E]">Respaldo de comprobantes</p>
-          <p
-            className={`mt-2 flex items-center gap-2 text-[24px] font-medium leading-none tracking-[-0.02em] ${
-              integrity.valid ? 'text-[#0F5132]' : 'text-[#B91C1C]'
-            }`}
-          >
-            {integrity.valid ? (
-              <CheckCircle2 className="h-5 w-5 shrink-0" strokeWidth={1.6} />
-            ) : (
-              <ShieldAlert className="h-5 w-5 shrink-0" strokeWidth={1.6} />
-            )}
-            <span>{integrity.valid ? 'Verificado' : 'Con alteración'}</span>
-          </p>
-          <p className="mt-2 text-xs text-[#78716C] tabular-nums">
-            {integrity.totalBlocks} {integrity.totalBlocks === 1 ? 'registro verificado' : 'registros verificados'}
-          </p>
-        </div>
-      </div>
-
-      {/* Emisor y Comprobante CoDi */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <form
-          onSubmit={onCreateIntent}
-          className="lg:col-span-5 flex flex-col justify-between rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-5"
-        >
-          <div className="space-y-4">
-            <h2 className="text-base font-medium text-[#171614]">Nuevo cobro CoDi</h2>
+        {/* Columna izquierda: 3 submodos de Caja Rápida */}
+        <section className="lg:col-span-5 rounded-[14px] border border-stone-900/10 bg-white p-5 sm:p-6 space-y-5">
+          {/* Selector de 3 submodos */}
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-stone-900/10 bg-[#F0EDE6] p-1">
+            <button
+              type="button"
+              onClick={() => setCashMode('EXPRESS')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors ease-sellomx ${
+                cashMode === 'EXPRESS'
+                  ? 'bg-white text-[#171614] border border-stone-900/10 shadow-xs'
+                  : 'text-[#57534E] hover:text-[#171614]'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5 shrink-0 text-[#0F5132]" strokeWidth={1.75} />
+              <span>Cobro Express</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCashMode('SPLIT')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors ease-sellomx ${
+                cashMode === 'SPLIT'
+                  ? 'bg-white text-[#171614] border border-stone-900/10 shadow-xs'
+                  : 'text-[#57534E] hover:text-[#171614]'
+              }`}
+            >
+              <Split className="h-3.5 w-3.5 shrink-0 text-[#0F5132]" strokeWidth={1.75} />
+              <span>Dividir Cuenta</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCashMode('TOPUP')}
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors ease-sellomx ${
+                cashMode === 'TOPUP'
+                  ? 'bg-white text-[#171614] border border-stone-900/10 shadow-xs'
+                  : 'text-[#57534E] hover:text-[#171614]'
+              }`}
+            >
+              <Wallet className="h-3.5 w-3.5 shrink-0 text-[#0F5132]" strokeWidth={1.75} />
+              <span>Abono / Recarga</span>
+            </button>
+          </div>
 
-            {isSessionLocked && (
-              <div className="rounded-lg border border-[#B91C1C]/30 bg-[#FEF2F2] p-3 text-xs text-[#B91C1C] space-y-1">
-                <p className="font-semibold">Cobros bloqueados ({lockedStatusLabel})</p>
-                <p className="leading-relaxed">
-                  {role === 'ADMIN_OFFICE'
-                    ? 'Esta cuenta está bloqueada. Ningún equipo puede generar cobros CoDi hasta iniciar una nueva sesión.'
-                    : 'Esta terminal fue revocada por la oficina. Cualquier intento de cobro será rechazado por el servidor.'}
-                </p>
+          {/* Submodo 1: Cobro Express */}
+          {cashMode === 'EXPRESS' && (
+            <form onSubmit={submitExpress} className="space-y-4">
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-1">
+                <button
+                  type="button"
+                  onClick={() => onChannelChange('QR')}
+                  className={`h-8 rounded-lg text-xs font-medium transition-colors ease-sellomx ${
+                    channel === 'QR'
+                      ? 'bg-[#0F5132] text-white'
+                      : 'text-[#57534E] hover:text-[#171614]'
+                  }`}
+                >
+                  QR en pantalla
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChannelChange('PUSH')}
+                  className={`h-8 rounded-lg text-xs font-medium transition-colors ease-sellomx ${
+                    channel === 'PUSH'
+                      ? 'bg-[#0F5132] text-white'
+                      : 'text-[#57534E] hover:text-[#171614]'
+                  }`}
+                >
+                  Aviso al celular (Push)
+                </button>
               </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-1 rounded-lg border border-stone-900/10 bg-[#EFECE5] p-1">
-              <button
-                type="button"
-                onClick={() => onChannelChange('QR')}
-                className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ease-sellomx ${
-                  channel === 'QR' ? 'bg-white text-[#171614] border border-stone-900/10' : 'text-[#57534E] hover:text-[#171614]'
-                }`}
-              >
-                <QrCode className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-                <span>Código QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onChannelChange('PUSH')}
-                className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors ease-sellomx ${
-                  channel === 'PUSH' ? 'bg-white text-[#171614] border border-stone-900/10' : 'text-[#57534E] hover:text-[#171614]'
-                }`}
-              >
-                <Smartphone className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-                <span>Aviso al celular</span>
-              </button>
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label htmlFor="amount-input" className="text-xs font-medium text-[#57534E]">
-                  Monto a cobrar (MXN)
+              <div>
+                <label htmlFor="express-amount" className="block text-xs font-medium text-[#57534E] mb-1.5">
+                  Importe base (MXN)
                 </label>
-                <div className="flex items-center gap-1">
-                  {QUICK_AMOUNTS.map((preset) => (
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-lg text-[#78716C]">
+                    $
+                  </span>
+                  <input
+                    id="express-amount"
+                    type="number"
+                    step="0.01"
+                    min={0.01}
+                    max={8000}
+                    value={amount}
+                    onChange={(e) => onAmountChange(e.target.value)}
+                    className="h-12 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] pl-8 pr-14 font-mono text-2xl font-semibold text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                    required
+                  />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-[#78716C]">
+                    MXN
+                  </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {EXPRESS_AMOUNTS.map((val) => (
                     <button
-                      key={preset}
+                      key={val}
                       type="button"
-                      onClick={() => onAmountChange(preset)}
-                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors ease-sellomx ${
-                        amount === preset
-                          ? 'border-[#0F5132]/40 bg-[#ECF5F0] text-[#0F5132]'
-                          : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:text-[#171614]'
+                      onClick={() => onAmountChange(val)}
+                      className={`rounded-md border px-2.5 py-1 font-mono text-xs tabular-nums transition-colors ease-sellomx ${
+                        amount === val
+                          ? 'border-[#0F5132] bg-[#ECF5F0] text-[#0F5132] font-medium'
+                          : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
                       }`}
                     >
-                      ${preset}
+                      ${val}
                     </button>
                   ))}
                 </div>
               </div>
-              <input
-                id="amount-input"
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={amount}
-                onChange={(e) => onAmountChange(e.target.value)}
-                className="h-10 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm text-[#171614] tabular-nums focus:border-[#0F5132] focus:bg-white focus:outline-none"
-                required
-              />
-            </div>
 
-            <div>
-              <label htmlFor="concept-input" className="mb-1.5 block text-xs font-medium text-[#57534E]">
-                Concepto o descripción
-              </label>
-              <input
-                id="concept-input"
-                value={concept}
-                onChange={(e) => onConceptChange(e.target.value)}
-                className="h-10 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-sm text-[#171614] focus:border-[#0F5132] focus:bg-white focus:outline-none"
-                required
-              />
-            </div>
+              {businessProfile === 'RESTAURANT' && (
+                <div>
+                  <span className="block text-xs font-medium text-[#57534E] mb-1.5">
+                    Propina sugerida (calculada en centavos exactos)
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {TIP_OPTIONS.map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setExpressTipPct(pct)}
+                        className={`h-8 rounded-lg border font-mono text-xs tabular-nums transition-colors ease-sellomx ${
+                          expressTipPct === pct
+                            ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
+                            : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
+                        }`}
+                      >
+                        {pct === 0 ? 'Sin' : `${pct}%`}
+                      </button>
+                    ))}
+                  </div>
+                  {expressCalc.tipCents > 0 && (
+                    <p className="mt-1.5 text-xs text-[#0F5132] font-mono tabular-nums">
+                      Propina: ${centsToMxn(expressCalc.tipCents).toFixed(2)} · Total a cobrar: $
+                      {expressCalc.totalMxn.toFixed(2)} MXN
+                    </p>
+                  )}
+                </div>
+              )}
 
-            {channel === 'PUSH' && (
               <div>
-                <label htmlFor="push-phone-input" className="mb-1.5 block text-xs font-medium text-[#57534E]">
-                  Celular del cliente (10 dígitos)
+                <label htmlFor="express-concept" className="block text-xs font-medium text-[#57534E] mb-1">
+                  Mesa o folio del pedido (máx. 40 caracteres)
                 </label>
                 <input
-                  id="push-phone-input"
-                  value={phonePush}
-                  onChange={(e) => onPhonePushChange(e.target.value)}
-                  maxLength={10}
-                  className="h-10 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm text-[#171614] tabular-nums focus:border-[#0F5132] focus:bg-white focus:outline-none"
+                  id="express-concept"
+                  type="text"
+                  maxLength={40}
+                  value={concept}
+                  onChange={(e) => onConceptChange(e.target.value)}
+                  placeholder="Mesa 4 · Cuenta rápida"
+                  className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-sm text-[#171614] focus:border-[#0F5132] focus:outline-none"
                   required
                 />
               </div>
-            )}
 
-            <div className="border-t border-stone-900/10 pt-3">
-              <button
-                type="button"
-                onClick={() => setShowDuressTester((v) => !v)}
-                className="flex w-full items-center justify-between text-xs font-medium text-[#57534E] hover:text-[#171614] transition-colors ease-sellomx"
-              >
-                <span>Usar PIN silencioso de emergencia (opcional)</span>
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform ease-sellomx ${showDuressTester ? 'rotate-180' : ''}`}
-                  strokeWidth={1.5}
-                />
-              </button>
-              {showDuressTester && (
-                <div className="mt-2.5 space-y-1.5">
+              {channel === 'PUSH' && (
+                <div>
+                  <label htmlFor="express-phone" className="block text-xs font-medium text-[#57534E] mb-1">
+                    Celular del cliente (10 dígitos)
+                  </label>
+                  <input
+                    id="express-phone"
+                    type="tel"
+                    value={phonePush}
+                    onChange={(e) => onPhonePushChange(e.target.value)}
+                    placeholder="5512345678"
+                    className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm text-[#171614] focus:border-[#0F5132] focus:outline-none"
+                    required
+                  />
+                </div>
+              )}
+
+              <details className="rounded-lg border border-stone-900/10 bg-[#FAFAF7] px-3 py-2 text-xs">
+                <summary className="cursor-pointer font-medium text-[#57534E]">
+                  Código silencioso de emergencia (opcional)
+                </summary>
+                <div className="mt-2">
                   <input
                     type="password"
-                    placeholder="Solo úsalo bajo amenaza para bloquear el celular"
+                    maxLength={8}
                     value={duressCheckPin}
                     onChange={(e) => onDuressCheckPinChange(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-xs text-[#171614] focus:border-[#B91C1C] focus:bg-white focus:outline-none"
+                    placeholder="Solo si estás bajo presión (4-8 dígitos)"
+                    className="h-8 w-full rounded-md border border-stone-900/15 bg-white px-2.5 text-xs text-[#171614]"
                   />
-                  <p className="text-[11px] text-[#78716C]">
-                    Déjalo vacío para un cobro normal. Si coincide con tu PIN de emergencia, bloquea este equipo de inmediato.
-                  </p>
                 </div>
-              )}
-            </div>
-          </div>
+              </details>
 
-          <button
-            type="submit"
-            disabled={loading || !canIssueCharge || (isSessionLocked && role === 'ADMIN_OFFICE')}
-            className={
-              isSessionLocked && role === 'ADMIN_OFFICE'
-                ? 'h-11 w-full rounded-lg bg-[#B91C1C] px-4 text-sm font-medium text-white disabled:opacity-60'
-                : isSessionLocked && role === 'FIELD_TERMINAL'
-                ? 'h-11 w-full rounded-lg border border-[#B91C1C]/40 bg-[#FEF2F2] px-4 text-sm font-medium text-[#B91C1C] hover:bg-red-100/70 transition-colors ease-sellomx disabled:opacity-40'
-                : 'h-11 w-full rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] active:scale-[0.99] transition-[background-color,transform] ease-sellomx disabled:opacity-40'
-            }
-          >
-            {loading
-              ? 'Creando cobro...'
-              : isSessionLocked && role === 'ADMIN_OFFICE'
-              ? `Cobros bloqueados (${lockedStatusLabel})`
-              : isSessionLocked && role === 'FIELD_TERMINAL'
-              ? 'Probar cobro con terminal bloqueada'
-              : 'Crear cobro CoDi (6 minutos)'}
-          </button>
-        </form>
-
-        {/* Tarjeta de cobro CoDi */}
-        <div className="lg:col-span-7 overflow-hidden rounded-[14px] border border-stone-900/10 bg-white flex flex-col justify-between">
-          {activeIntent ? (
-            <>
-              <div>
-                <div className="security-slip-bg border-b border-stone-900/10 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-[#57534E]">Cobro CoDi® de un solo uso</p>
-                    <p className="mt-1 font-mono text-xs text-[#78716C] tabular-nums">
-                      Folio CoDi: {activeIntent.codiQrId} · Referencia: {activeIntent.numRef}
-                    </p>
-                  </div>
-                  {statusPill && (
-                    <span className={`rounded-md border px-2.5 py-1 text-xs font-medium ${statusPill.classes}`}>
-                      {statusPill.label}
-                    </span>
-                  )}
-                </div>
-
-                <div className="p-6 grid gap-6 sm:grid-cols-12 items-center">
-                  <div className="sm:col-span-6 flex flex-col items-center justify-center rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4">
-                    {activeIntent.channel === 'QR' ? (
-                      <>
-                        <div className="rounded-lg bg-white p-2 border border-stone-900/10">
-                          <QRCodeSVG
-                            value={activeIntent.qrPayload || activeIntent.codiQrId || 'CoDi'}
-                            size={220}
-                            level="L"
-                            includeMargin
-                          />
-                        </div>
-                        <p className="mt-2.5 text-center text-[11px] leading-snug text-[#57534E]">
-                          Escanéalo desde la sección <strong className="font-medium text-[#171614]">CoDi®</strong> de tu app bancaria (no con la cámara normal).
-                        </p>
-                      </>
-                    ) : (
-                      <div className="flex h-[196px] flex-col items-center justify-center text-center space-y-2">
-                        <Smartphone className="h-10 w-10 text-[#0F5132]" strokeWidth={1.5} />
-                        <p className="text-sm font-medium text-[#171614]">Aviso enviado al celular</p>
-                        <p className="font-mono text-xs text-[#57534E] tabular-nums">{activeIntent.qrPayload}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="sm:col-span-6 space-y-4">
-                    <div>
-                      <p className="text-xs text-[#57534E]">{activeIntent.concept}</p>
-                      <p className="mt-1 text-[32px] font-medium leading-none tracking-[-0.02em] text-[#171614] tabular-nums">
-                        ${activeIntent.amountMxn.toFixed(2)}{' '}
-                        <span className="text-base font-normal text-[#57534E]">MXN</span>
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-[#57534E]">Tiempo restante</span>
-                        <span
-                          className={`font-mono font-medium tabular-nums ${
-                            secondsRemaining <= 30 && activeIntent.status === 'PENDING'
-                              ? 'text-[#B45309]'
-                              : 'text-[#171614]'
-                          }`}
-                        >
-                          {activeIntent.status === 'PENDING' ? formatCountdown(secondsRemaining) : 'Finalizado'}
-                        </span>
-                      </div>
-                      <div className="h-[3px] w-full overflow-hidden rounded-full bg-stone-900/10">
-                        <div
-                          className={`h-full rounded-full transition-[width] ease-sellomx ${
-                            secondsRemaining <= 30 ? 'bg-[#B45309]' : 'bg-[#0F5132]'
-                          }`}
-                          style={{ width: `${activeIntent.status === 'PENDING' ? ttlPercent : 0}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg border border-stone-900/10 bg-[#FAFAF7] p-3 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#57534E]">Código de seguridad único</span>
-                        <span className="font-mono text-[#0F5132]">{activeIntent.hkdfKeyFingerprint.slice(0, 16)}...</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#57534E]">Intentos repetidos</span>
-                        <span className="font-mono text-[#171614] tabular-nums">
-                          {activeIntent.duplicateAttempts ?? 0}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {mode === 'LOCAL_SIMULATION' && (
-                <div className="border-t border-stone-900/10 bg-[#FAFAF7] px-6 py-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#78716C]">Modo de prueba local (no aparece en producción)</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={() => onSimulateWebhook('SETTLED')}
-                      className="h-8 rounded-lg border border-stone-900/15 bg-white px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx disabled:opacity-40"
-                    >
-                      Probar pago normal
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={() => onSimulateWebhook('DUPLICATE')}
-                      className="h-8 rounded-lg border border-[#B45309]/30 bg-[#FFFBEB] px-3 text-xs font-medium text-[#B45309] hover:bg-amber-100/70 transition-colors ease-sellomx disabled:opacity-40"
-                    >
-                      Probar pago repetido en el mismo QR
-                    </button>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="flex h-full min-h-[300px] flex-col items-center justify-center p-8 text-center">
-              <QrCode className="h-8 w-8 text-[#78716C]" strokeWidth={1.5} />
-              <p className="mt-3 text-sm font-medium text-[#171614]">Aún no hay ningún cobro activo</p>
-              <p className="mt-1 max-w-sm text-xs leading-relaxed text-[#57534E]">
-                Escribe el monto y concepto a la izquierda para mostrar el código QR o enviar el aviso al celular de tu cliente.
-              </p>
-            </div>
+              <button
+                type="submit"
+                disabled={loading || !canOperate || expressCalc.totalMxn <= 0}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx disabled:opacity-40"
+              >
+                <QrCode className="h-4 w-4" strokeWidth={1.75} />
+                <span>
+                  {loading
+                    ? 'Generando cobro…'
+                    : `Generar cobro CoDi ($${expressCalc.totalMxn.toFixed(2)} MXN)`}
+                </span>
+              </button>
+            </form>
           )}
-        </div>
-      </div>
 
-      {/* Pagos repetidos por revisar (Solo Oficina) */}
-      {role === 'ADMIN_OFFICE' && incidents.length > 0 && (
-        <div className="rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-4">
-          <div className="border-b border-stone-900/10 pb-3">
-            <h2 className="text-base font-medium text-[#171614]">Pagos repetidos por revisar</h2>
-            <p className="mt-0.5 text-xs text-[#57534E]">
-              Detuvimos la segunda entrega de estos cobros. Usa la clave Banxico (CEP) para devolver el excedente desde tu banco.
-            </p>
-          </div>
-          <div className="space-y-2.5">
-            {incidents.map((inc) => (
-              <div
-                key={inc.incident_id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-3.5 text-xs"
-              >
-                <div className="space-y-1">
-                  <p className="font-medium text-[#171614]">
-                    ${inc.amount_mxn.toFixed(2)} MXN · Clave Banxico (CEP): <span className="font-mono">{inc.tracking_key_spei}</span>
-                  </p>
-                  <p className="text-[11px] text-[#78716C]">
-                    1.er cobro confirmado · 2.º pago retenido ({formatIncidentStatus(inc.status)})
-                  </p>
+          {/* Submodo 2: Dividir Cuenta */}
+          {cashMode === 'SPLIT' && (
+            <form onSubmit={submitSplit} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="split-mesa" className="block text-xs font-medium text-[#57534E] mb-1">
+                    Mesa / Folio
+                  </label>
+                  <input
+                    id="split-mesa"
+                    type="text"
+                    maxLength={20}
+                    value={splitMesa}
+                    onChange={(e) => setSplitMesa(e.target.value)}
+                    placeholder="Mesa 12"
+                    className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-sm text-[#171614] focus:border-[#0F5132] focus:outline-none"
+                    required
+                  />
                 </div>
-                {inc.status === 'OPEN' ? (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => onResolveIncident(inc.incident_id)}
-                    className="h-8 shrink-0 rounded-lg border border-[#0F5132]/30 bg-white px-3 text-xs font-medium text-[#0F5132] hover:bg-[#ECF5F0]"
-                  >
-                    Ya devolví el excedente
-                  </button>
-                ) : (
-                  <span className="rounded-md border border-[#0F5132]/25 bg-[#ECF5F0] px-2.5 py-1 text-xs font-medium text-[#0F5132]">
-                    {formatIncidentStatus(inc.status)}
-                  </span>
-                )}
+                <div>
+                  <label htmlFor="split-total" className="block text-xs font-medium text-[#57534E] mb-1">
+                    Consumo total (MXN)
+                  </label>
+                  <input
+                    id="split-total"
+                    type="number"
+                    step="0.01"
+                    min={0.05}
+                    max={8000}
+                    value={splitTotalInput}
+                    onChange={(e) => setSplitTotalInput(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm font-semibold text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                    required
+                  />
+                </div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
 
-      {/* Historial de cobros verificados */}
-      <div className="rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-900/10 pb-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-medium text-[#171614]">
-              <FileCheck2 className="h-4 w-4 text-[#0F5132]" strokeWidth={1.5} />
-              <span>Historial de cobros verificados (CEP Banxico)</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-[#57534E]">
-              Comprobantes sellados con clave oficial Banxico (CEP) para ventas en mostrador, WhatsApp y conciliación contable CFDI 4.0 (forma de pago 03)
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0] px-2.5 py-1 text-[11px] font-medium text-[#0F5132] tabular-nums">
-              Liquidado: ${settledTotalMxn.toFixed(2)} MXN · CFDI 4.0 (03)
-            </span>
-
-            <div className="inline-flex rounded-lg border border-stone-900/10 bg-[#EFECE5] p-0.5">
-              <button
-                type="button"
-                onClick={() => setLedgerView('chain')}
-                className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ease-sellomx ${
-                  ledgerView === 'chain' ? 'bg-white text-[#171614] border border-stone-900/10' : 'text-[#57534E]'
-                }`}
-              >
-                Tarjetas
-              </button>
-              <button
-                type="button"
-                onClick={() => setLedgerView('table')}
-                className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ease-sellomx ${
-                  ledgerView === 'table' ? 'bg-white text-[#171614] border border-stone-900/10' : 'text-[#57534E]'
-                }`}
-              >
-                Tabla
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={onDownloadShiftCutCsv}
-              disabled={loading}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-white px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx disabled:opacity-40"
-            >
-              <Download className="h-3.5 w-3.5 text-[#0F5132]" strokeWidth={1.5} />
-              <span>Descargar corte CEP (CSV)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onRefreshLedger}
-              className="h-8 rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx"
-            >
-              Revisar comprobantes
-            </button>
-          </div>
-        </div>
-
-        {blocks.length === 0 ? (
-          <p className="py-4 text-xs text-[#78716C]">
-            Aún no hay cobros registrados. En cuanto el banco confirme un pago, aparecerá aquí con su clave Banxico.
-          </p>
-        ) : ledgerView === 'chain' ? (
-          <div className="space-y-3">
-            {blocks.map((b) => {
-              const isSettled = b.event_status === 'SETTLED' || b.event_status === 'CLABE_RECOVERY_VERIFIED';
-              const isDup = b.event_status === 'DUPLICATE_FLAGGED';
-              const isCopied = copiedTracking === b.tracking_key_spei;
-              return (
-                <div
-                  key={b.block_index}
-                  className="rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-medium text-[#171614] tabular-nums">
-                        Registro #{b.block_index}
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-                          isSettled
-                            ? 'border-[#0F5132]/25 bg-[#ECF5F0] text-[#0F5132]'
-                            : isDup
-                            ? 'border-[#B45309]/25 bg-[#FFFBEB] text-[#B45309]'
-                            : 'border-[#B91C1C]/25 bg-[#FEF2F2] text-[#B91C1C]'
+              {businessProfile === 'RESTAURANT' && (
+                <div>
+                  <span className="block text-xs font-medium text-[#57534E] mb-1">Propina de la mesa</span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {TIP_OPTIONS.map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => setSplitTipPct(pct)}
+                        className={`h-8 rounded-lg border font-mono text-xs tabular-nums ${
+                          splitTipPct === pct
+                            ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
+                            : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E]'
                         }`}
                       >
-                        {formatLedgerStatus(b.event_status)}
-                      </span>
-                      <span className="font-mono text-xs text-[#171614] tabular-nums">
-                        ${b.amount_mxn.toFixed(2)} MXN
-                      </span>
-                    </div>
-
-                    <details className="text-[11px] text-[#78716C]">
-                      <summary className="cursor-pointer hover:text-[#171614]">Ver sellos digitales</summary>
-                      <p className="mt-1 font-mono text-[#57534E]">
-                        Folio CoDi: {b.codi_qr_id} · Anterior: {b.prev_hash.slice(0, 10)}... · Sello: {b.block_hash.slice(0, 12)}...
-                      </p>
-                    </details>
+                        {pct === 0 ? '0%' : `${pct}%`}
+                      </button>
+                    ))}
                   </div>
+                </div>
+              )}
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="rounded-lg border border-stone-900/10 bg-white px-2.5 py-1.5 font-mono text-xs text-[#171614]">
-                      {b.tracking_key_spei}
+              <div className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0]/70 px-3 py-2 flex items-center justify-between text-xs">
+                <span className="text-[#0F5132] font-medium">Total exacto a dividir:</span>
+                <span className="font-mono font-semibold text-[#0F5132] tabular-nums">
+                  ${splitCalc.totalMxn.toFixed(2)} MXN
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-1">
+                <button
+                  type="button"
+                  onClick={() => setSplitType('EQUAL')}
+                  className={`h-8 rounded-lg text-xs font-medium ${
+                    splitType === 'EQUAL' ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
+                  }`}
+                >
+                  Partes iguales
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSplitType('CUSTOM')}
+                  className={`h-8 rounded-lg text-xs font-medium ${
+                    splitType === 'CUSTOM' ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
+                  }`}
+                >
+                  Personalizado
+                </button>
+              </div>
+
+              {splitType === 'EQUAL' ? (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {EQUAL_SPLIT_OPTIONS.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setSplitParts(n)}
+                        className={`h-9 rounded-lg border font-mono text-xs font-semibold ${
+                          splitParts === n
+                            ? 'border-[#0F5132] bg-[#ECF5F0] text-[#0F5132]'
+                            : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E]'
+                        }`}
+                      >
+                        ÷{n}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="rounded-lg border border-stone-900/10 bg-[#FAFAF7] p-2.5 space-y-1">
+                    {splitCalc.equalPartsCents.map((cents, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-xs">
+                        <span className="text-[#57534E]">Comensal {idx + 1} (QR independiente)</span>
+                        <span className="font-mono font-medium text-[#171614] tabular-nums">
+                          ${centsToMxn(cents).toFixed(2)} MXN
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {customShares.map((val, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <span className="w-24 text-xs text-[#57534E]">Comensal {idx + 1}</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0.01}
+                        value={val}
+                        onChange={(e) =>
+                          setCustomShares((prev) => prev.map((item, i) => (i === idx ? e.target.value : item)))
+                        }
+                        className="h-8 flex-1 rounded-md border border-stone-900/15 bg-[#FAFAF7] px-2.5 font-mono text-xs text-[#171614] tabular-nums"
+                      />
+                      {customShares.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomShares((prev) => prev.filter((_, i) => i !== idx))}
+                          aria-label={`Quitar comensal ${idx + 1}`}
+                          className="rounded p-1 text-[#78716C] hover:text-[#B91C1C]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
+                  ))}
+                  <div className="flex items-center justify-between pt-1">
                     <button
                       type="button"
-                      onClick={() => handleCopyTracking(b.tracking_key_spei)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/10 bg-white px-2.5 text-xs font-medium text-[#57534E] hover:text-[#171614] transition-colors ease-sellomx"
-                      title="Copiar clave de rastreo Banxico"
+                      onClick={() => setCustomShares((prev) => [...prev, '0.00'])}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5132] hover:underline"
                     >
-                      {isCopied ? (
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Agregar comensal</span>
+                    </button>
+                    <span
+                      className={`font-mono text-xs font-medium tabular-nums ${
+                        splitCalc.remainingCents === 0 ? 'text-[#0F5132]' : 'text-[#B45309]'
+                      }`}
+                    >
+                      Restante por asignar: ${(splitCalc.remainingCents / 100).toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={
+                  loading ||
+                  !canOperate ||
+                  splitCalc.totalCents <= 0 ||
+                  (splitType === 'CUSTOM' && splitCalc.remainingCents !== 0)
+                }
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx disabled:opacity-40"
+              >
+                <Split className="h-4 w-4" strokeWidth={1.75} />
+                <span>
+                  {loading
+                    ? 'Generando órdenes paralelas…'
+                    : `Generar ${splitType === 'EQUAL' ? splitParts : customShares.length} cobros en paralelo`}
+                </span>
+              </button>
+            </form>
+          )}
+
+          {/* Submodo 3: Abono / Recarga */}
+          {cashMode === 'TOPUP' && (
+            <form onSubmit={submitTopup} className="space-y-4">
+              <div>
+                <span className="block text-xs font-medium text-[#57534E] mb-1.5">
+                  Monto rápido de abono o recarga (MXN)
+                </span>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {TOPUP_AMOUNTS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setTopupAmount(val)}
+                      className={`h-11 rounded-lg border font-mono text-sm font-semibold tabular-nums transition-colors ease-sellomx ${
+                        topupAmount === val
+                          ? 'border-[#0F5132] bg-[#ECF5F0] text-[#0F5132]'
+                          : 'border-stone-900/15 bg-[#FAFAF7] text-[#171614] hover:bg-[#EFECE5]'
+                      }`}
+                    >
+                      ${val}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setTopupAmount('OTHER')}
+                    className={`h-11 rounded-lg border text-xs font-medium transition-colors ease-sellomx sm:col-span-2 ${
+                      topupAmount === 'OTHER'
+                        ? 'border-[#0F5132] bg-[#ECF5F0] text-[#0F5132]'
+                        : 'border-stone-900/15 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]'
+                    }`}
+                  >
+                    Otro monto
+                  </button>
+                </div>
+              </div>
+
+              {topupAmount === 'OTHER' && (
+                <div>
+                  <label htmlFor="topup-custom" className="block text-xs font-medium text-[#57534E] mb-1">
+                    Monto personalizado (MXN)
+                  </label>
+                  <input
+                    id="topup-custom"
+                    type="number"
+                    step="0.01"
+                    min={0.01}
+                    max={8000}
+                    value={topupCustomAmount}
+                    onChange={(e) => setTopupCustomAmount(e.target.value)}
+                    placeholder="Ej. 350.00"
+                    className="h-10 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm text-[#171614] tabular-nums"
+                    required
+                  />
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="topup-folio" className="block text-xs font-medium text-[#57534E] mb-1">
+                  Folio, ticket o línea (máx. 40 caracteres)
+                </label>
+                <input
+                  id="topup-folio"
+                  type="text"
+                  maxLength={40}
+                  value={topupFolio}
+                  onChange={(e) => setTopupFolio(e.target.value)}
+                  placeholder="Abono mostrador #01"
+                  className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-sm text-[#171614]"
+                  required
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#0F5132]/20 bg-[#ECF5F0]/70 p-3 text-xs text-[#0F5132] leading-relaxed">
+                Los pagos llegan directo a tu CLABE mediante la API oficial de Pey. Cero retenciones, cero comisión de terminal.
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || !canOperate}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx disabled:opacity-40"
+              >
+                <Wallet className="h-4 w-4" strokeWidth={1.75} />
+                <span>{loading ? 'Emitiendo QR…' : 'Emitir QR de abono'}</span>
+              </button>
+            </form>
+          )}
+        </section>
+
+        {/* Columna derecha: Tablero Vivo de Liberación */}
+        <section className="lg:col-span-7 rounded-[14px] border border-stone-900/10 bg-white p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-stone-900/10 pb-3.5">
+            <div>
+              <h2 className="text-base font-medium text-[#171614]">Tablero Vivo de Liberación</h2>
+              <p className="mt-0.5 text-xs text-[#57534E]">
+                Confirma el pago en verde antes de entregar pedido o aplicar abono.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex h-8 items-center rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0] px-2.5 font-mono text-xs font-medium text-[#0F5132] tabular-nums">
+                Liquidado: ${settledTotalMxn.toFixed(2)} MXN · CFDI 4.0 (03)
+              </span>
+
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ease-sellomx ${
+                  soundEnabled
+                    ? 'border-[#0F5132]/25 bg-[#ECF5F0] text-[#0F5132]'
+                    : 'border-stone-900/15 bg-[#FAFAF7] text-[#57534E]'
+                }`}
+                aria-label="Alternar sonido de confirmación"
+              >
+                {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                <span>{soundEnabled ? 'Sonido ON' : 'Sonido OFF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onDownloadShiftCutCsv}
+                disabled={loading}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-2.5 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Exportar corte CEP (CSV)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onRefreshIntents();
+                  onRefreshLedger();
+                }}
+                aria-label="Actualizar tablero"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-stone-900/15 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5] hover:text-[#171614]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* QR activo destacado cuando hay orden recién generada */}
+          {activeIntent && (
+            <div className="rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+              {activeIntent.qrPayload ? (
+                <div className="shrink-0 rounded-lg border border-stone-900/10 bg-white p-2.5 self-start sm:self-center">
+                  <QRCodeSVG value={activeIntent.qrPayload} size={136} level="M" includeMargin={false} />
+                </div>
+              ) : null}
+
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-lg font-semibold text-[#171614] tabular-nums">
+                    ${activeIntent.amountMxn.toFixed(2)} MXN
+                  </span>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      activeIntent.status === 'SETTLED'
+                        ? 'bg-[#ECF5F0] text-[#0F5132]'
+                        : activeIntent.status === 'PENDING'
+                        ? 'bg-[#FFFBEB] text-[#B45309]'
+                        : 'bg-[#FEF2F2] text-[#B91C1C]'
+                    }`}
+                  >
+                    {formatIntentStatus(activeIntent.status)}
+                  </span>
+                </div>
+
+                <p className="text-xs font-medium text-[#171614] truncate">{activeIntent.concept}</p>
+
+                {activeIntent.status === 'PENDING' && (
+                  <p className="font-mono text-xs text-[#57534E] tabular-nums">
+                    Vigencia QR: {formatCountdown(Math.max(0, activeIntent.expiresAt - nowSec))}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {activeIntent.qrPayload && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(activeIntent.intentId, activeIntent.qrPayload!)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-white px-2.5 text-xs font-medium text-[#171614] hover:bg-[#EFECE5]"
+                    >
+                      {copiedId === activeIntent.intentId ? (
                         <>
-                          <Check className="h-3.5 w-3.5 text-[#0F5132]" strokeWidth={1.5} />
+                          <Check className="h-3.5 w-3.5 text-[#0F5132]" />
                           <span className="text-[#0F5132]">Copiado</span>
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          <span>Copiar CEP</span>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Copiar código</span>
                         </>
                       )}
                     </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-stone-900/10 text-[#57534E]">
-                <tr>
-                  <th className="py-2.5 pr-4 font-medium">Registro</th>
-                  <th className="py-2.5 pr-4 font-medium">Resultado</th>
-                  <th className="py-2.5 pr-4 font-medium text-right">Monto</th>
-                  <th className="py-2.5 pr-4 font-medium">Clave Banxico (CEP)</th>
-                  <th className="py-2.5 font-medium">Sello digital</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-900/10 tabular-nums">
-                {blocks.map((b) => (
-                  <tr key={b.block_index} className="hover:bg-[#FAFAF7] transition-colors ease-sellomx">
-                    <td className="py-2.5 pr-4 font-mono text-[#171614]">#{b.block_index}</td>
-                    <td className="py-2.5 pr-4 font-medium">
-                      <span
-                        className={
-                          b.event_status === 'SETTLED' || b.event_status === 'CLABE_RECOVERY_VERIFIED'
-                            ? 'text-[#0F5132]'
-                            : b.event_status === 'DUPLICATE_FLAGGED'
-                            ? 'text-[#B45309]'
-                            : 'text-[#B91C1C]'
-                        }
+                  )}
+
+                  {activeIntent.qrPayload && (
+                    <button
+                      type="button"
+                      onClick={() => setModalIntent(activeIntent)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-white px-2.5 text-xs font-medium text-[#171614] hover:bg-[#EFECE5]"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      <span>Ampliar QR</span>
+                    </button>
+                  )}
+
+                  {mode === 'LOCAL_SIMULATION' && activeIntent.status === 'PENDING' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onSimulateWebhook('SETTLED')}
+                        className="h-8 rounded-lg bg-[#0F5132] px-2.5 text-xs font-medium text-white hover:bg-[#0B3B24]"
                       >
-                        {formatLedgerStatus(b.event_status)}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-4 text-right font-mono text-[#171614]">${b.amount_mxn.toFixed(2)}</td>
-                    <td className="py-2.5 pr-4 font-mono text-[#171614]">{b.tracking_key_spei}</td>
-                    <td className="py-2.5 font-mono text-[#57534E]">{b.block_hash.slice(0, 20)}...</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        Simular pago local
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSimulateWebhook('DUPLICATE')}
+                        className="h-8 rounded-lg border border-[#B45309]/30 bg-[#FFFBEB] px-2.5 text-xs font-medium text-[#B45309]"
+                      >
+                        Simular doble pago
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectActiveIntent(null)}
+                    className="ml-auto text-xs text-[#78716C] hover:text-[#171614]"
+                  >
+                    Ocultar vista
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tarjetas compactas en tiempo real */}
+          <div className="space-y-2.5">
+            {boardEntries.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-900/15 bg-[#FAFAF7] p-6 text-center text-sm text-[#78716C]">
+                Aún no hay cobros en este turno. Genera un QR Express, divide una cuenta o emite un abono para ver la liberación aquí.
+              </div>
+            ) : (
+              boardEntries.map((entry) => {
+                const isSettled = entry.status === 'SETTLED';
+                const isPending = entry.status === 'PENDING';
+                const isDup = entry.status === 'DUPLICATE_FLAGGED';
+                const ttl = entry.expiresAt ? Math.max(0, entry.expiresAt - nowSec) : 0;
+
+                return (
+                  <div
+                    key={entry.id}
+                    className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                      isSettled
+                        ? 'border-[#0F5132]/25 bg-[#ECF5F0]/55'
+                        : isDup
+                        ? 'border-[#B91C1C]/30 bg-[#FEF2F2]'
+                        : isPending
+                        ? 'border-[#B45309]/25 bg-[#FFFBEB]/60'
+                        : 'border-stone-900/10 bg-[#FAFAF7]'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-base font-semibold text-[#171614] tabular-nums">
+                          ${entry.amountMxn.toFixed(2)} MXN
+                        </span>
+                        {isSettled && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#0F5132] px-2 py-0.5 text-[11px] font-semibold text-white">
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>PAGADO · LIBERAR PEDIDO / ABONO</span>
+                          </span>
+                        )}
+                        {isPending && (
+                          <span className="rounded-md bg-[#FEF3C7] px-2 py-0.5 font-mono text-[11px] font-medium text-[#B45309] tabular-nums">
+                            ESPERANDO BANCO · {formatCountdown(ttl)}
+                          </span>
+                        )}
+                        {isDup && (
+                          <span className="rounded-md bg-[#B91C1C] px-2 py-0.5 text-[11px] font-semibold text-white">
+                            DOBLE COBRO BLOQUEADO
+                          </span>
+                        )}
+                        {!isSettled && !isPending && !isDup && (
+                          <span className="rounded-md bg-stone-200 px-2 py-0.5 text-[11px] font-medium text-[#57534E]">
+                            {formatIntentStatus(entry.status)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#57534E]">
+                        <span className="font-medium text-[#171614]">{entry.concept}</span>
+                        <span>·</span>
+                        <span className="font-mono">{formatCdmxTime(entry.createdAt)} CDMX</span>
+                        {entry.cep && (
+                          <>
+                            <span>·</span>
+                            <span title={entry.cep} className="font-mono text-[#0F5132]">
+                              CEP: {abbreviateCep(entry.cep)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {isPending && entry.intentRef && (
+                      <div className="flex items-center gap-1.5">
+                        {entry.intentRef.qrPayload && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectActiveIntent(entry.intentRef!);
+                                setModalIntent(entry.intentRef!);
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0F5132] px-2.5 text-xs font-medium text-white hover:bg-[#0B3B24]"
+                            >
+                              <QrCode className="h-3.5 w-3.5" />
+                              <span>Ver QR</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(entry.id, entry.intentRef!.qrPayload!)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-900/15 bg-white px-2.5 text-xs font-medium text-[#171614] hover:bg-[#EFECE5]"
+                            >
+                              {copiedId === entry.id ? (
+                                <Check className="h-3.5 w-3.5 text-[#0F5132]" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                              <span>{copiedId === entry.id ? 'Copiado' : 'Copiar código'}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
-        )}
+
+          {role === 'ADMIN_OFFICE' && (
+            <div className="pt-2 border-t border-stone-900/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#78716C]">
+              <span>Auditoría de integridad, incidentes duplicados y bloqueo de emergencia en Gerente y Seguridad.</span>
+              <button
+                type="button"
+                onClick={onGoEscudo}
+                className="font-medium text-[#0F5132] hover:underline"
+              >
+                Ir a Gerente y Seguridad →
+              </button>
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* Modal QR ampliado */}
+      {modalIntent && modalIntent.qrPayload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Código QR CoDi ampliado"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-stone-900/15 bg-white p-6 space-y-4 text-center shadow-xl">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-[#171614]">{modalIntent.concept}</span>
+              <button
+                type="button"
+                onClick={() => setModalIntent(null)}
+                aria-label="Cerrar modal QR"
+                className="rounded-lg p-1 text-[#78716C] hover:bg-[#EFECE5] hover:text-[#171614]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mx-auto inline-block rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4">
+              <QRCodeSVG value={modalIntent.qrPayload} size={236} level="M" includeMargin={false} />
+            </div>
+
+            <div>
+              <p className="font-mono text-2xl font-semibold text-[#171614] tabular-nums">
+                ${modalIntent.amountMxn.toFixed(2)} MXN
+              </p>
+              <p className="mt-1 font-mono text-xs text-[#B45309] tabular-nums">
+                Vigencia restante: {formatCountdown(modalCountdown)}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleCopy(`modal-${modalIntent.intentId}`, modalIntent.qrPayload!)}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-stone-900/15 bg-[#FAFAF7] text-xs font-medium text-[#171614] hover:bg-[#EFECE5]"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>
+                {copiedId === `modal-${modalIntent.intentId}` ? 'Código copiado' : 'Copiar código CoDi'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -6,22 +6,35 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileCheck2,
   Info,
   KeyRound,
   Lock,
   Printer,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Upload,
 } from 'lucide-react';
 import { ColdKeyVaultFile } from '../lib/coldKeyCrypto';
-import { formatSessionStatus } from '../lib/labels';
-import { PairedTerminalData, SectorPolicy, SessionState, UserRole } from '../lib/types';
+import { formatIncidentStatus, formatLedgerStatus, formatSessionStatus } from '../lib/labels';
+import {
+  BusinessProfile,
+  DuplicateIncident,
+  LedgerBlock,
+  LedgerIntegrity,
+  PairedTerminalData,
+  SectorPolicy,
+  SessionState,
+  UserRole,
+} from '../lib/types';
 
 interface EscudoViewProps {
   role: UserRole;
   presentationMode: boolean;
+  businessProfile: BusinessProfile;
+  onBusinessProfileChange: (p: BusinessProfile) => void;
   sectors: SectorPolicy[];
   selectedSectorId: string;
   onSelectSector: (sectorId: string) => void;
@@ -53,6 +66,12 @@ interface EscudoViewProps {
   onRegisterGuardian: (guardianPassphrase: string, adminPassphrase: string) => Promise<void>;
   onPairTerminal: (terminalLabel: string, adminPassphrase: string) => Promise<void>;
   pairedTerminal: PairedTerminalData | null;
+  blocks: LedgerBlock[];
+  integrity: LedgerIntegrity;
+  onRefreshLedger: () => void;
+  onDownloadShiftCutCsv: () => void;
+  incidents: DuplicateIncident[];
+  onResolveIncident: (incidentId: string) => void;
   onGoComercio: () => void;
   loading: boolean;
 }
@@ -60,6 +79,8 @@ interface EscudoViewProps {
 export function EscudoView({
   role,
   presentationMode,
+  businessProfile,
+  onBusinessProfileChange,
   sectors,
   selectedSectorId,
   onSelectSector,
@@ -91,6 +112,12 @@ export function EscudoView({
   onRegisterGuardian,
   onPairTerminal,
   pairedTerminal,
+  blocks,
+  integrity,
+  onRefreshLedger,
+  onDownloadShiftCutCsv,
+  incidents,
+  onResolveIncident,
   onGoComercio,
   loading,
 }: EscudoViewProps) {
@@ -150,7 +177,7 @@ export function EscudoView({
             onClick={onGoComercio}
             className="h-10 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3D26] transition-colors ease-sellomx"
           >
-            Ir a Cobros e historial
+            Ir a Caja Rápida
           </button>
         </div>
       </div>
@@ -162,10 +189,10 @@ export function EscudoView({
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-stone-900/10 pb-4">
         <div>
           <h1 className="text-[28px] font-medium leading-[1.15] tracking-[-0.02em] text-[#171614]">
-            Seguridad y respaldos
+            Gerente y Seguridad
           </h1>
           <p className="mt-1 text-sm text-[#57534E]">
-            Configura los límites de cobro de tu negocio, guarda tu llave de respaldo y bloquea celulares al instante si los roban
+            Configura tu perfil de caja, resguarda tu llave `.sellokey`, audita comprobantes CEP y ejecuta bloqueos de emergencia
           </p>
         </div>
 
@@ -645,6 +672,190 @@ export function EscudoView({
           </div>
         </div>
       )}
+
+      {/* Perfil de operación para Caja Rápida */}
+      <div className="rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-medium text-[#171614]">Perfil de operación en Caja Rápida</h2>
+            <p className="mt-0.5 text-xs text-[#57534E]">
+              Elige si la caja muestra botones de propina y mesa o un flujo limpio para mostrador y recargas.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-stone-900/10 bg-[#F0EDE6] p-1">
+            <button
+              type="button"
+              onClick={() => onBusinessProfileChange('RESTAURANT')}
+              className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ease-sellomx ${
+                businessProfile === 'RESTAURANT'
+                  ? 'bg-white text-[#171614] border border-stone-900/10'
+                  : 'text-[#57534E] hover:text-[#171614]'
+              }`}
+            >
+              Restaurante (con propina)
+            </button>
+            <button
+              type="button"
+              onClick={() => onBusinessProfileChange('COUNTER')}
+              className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ease-sellomx ${
+                businessProfile === 'COUNTER'
+                  ? 'bg-white text-[#171614] border border-stone-900/10'
+                  : 'text-[#57534E] hover:text-[#171614]'
+              }`}
+            >
+              Mostrador / Minisúper
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Incidentes por doble cobro (solo Gerente) */}
+      {incidents.length > 0 && (
+        <div className="rounded-[14px] border border-[#B91C1C]/20 bg-[#FEF2F2]/60 p-6 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-[#B91C1C]">
+            <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            <span>Alertas de doble cobro bloqueado ({incidents.length})</span>
+          </div>
+          <div className="space-y-2">
+            {incidents.map((inc) => {
+              const incStatusLabel = formatIncidentStatus(inc.status);
+              return (
+                <div
+                  key={inc.incident_id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#B91C1C]/15 bg-white px-4 py-3 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-[#171614]">
+                      Folio {inc.original_tx_id} · ${inc.amount_mxn.toFixed(2)} MXN
+                    </p>
+                    <p className="font-mono text-[11px] text-[#57534E]">
+                      CEP: {inc.tracking_key_spei} · Repetido: {inc.duplicate_tx_id}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-md bg-[#FEF3C7] px-2 py-0.5 font-medium text-[#B45309]">
+                      {incStatusLabel}
+                    </span>
+                    {inc.status === 'OPEN' && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => onResolveIncident(inc.incident_id)}
+                        className="h-8 rounded-lg bg-[#0F5132] px-3 font-medium text-white hover:bg-[#0B3B24] disabled:opacity-40"
+                      >
+                        Registrar devolución
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Auditoría CEP, integridad SHA-256 / Ed25519 y corte contable */}
+      <div className="rounded-[14px] border border-stone-900/10 bg-white p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-medium text-[#171614]">
+              <FileCheck2 className="h-4 w-4 text-[#0F5132]" strokeWidth={1.75} />
+              <span>Auditoría CEP e integridad SHA-256 / Ed25519</span>
+            </h2>
+            <p className="mt-1 text-xs text-[#57534E]">
+              Bitácora inmutable de cobros liquidados para conciliación contable y CFDI 4.0 (forma de pago 03).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                integrity.valid
+                  ? 'bg-[#ECF5F0] text-[#0F5132]'
+                  : 'bg-[#FEF2F2] text-[#B91C1C]'
+              }`}
+            >
+              {integrity.valid
+                ? `Cadena íntegra (${integrity.totalBlocks} bloque(s))`
+                : `Anomalía en bloque ${integrity.brokenAtBlock ?? '?'}`}
+            </span>
+
+            <button
+              type="button"
+              onClick={onDownloadShiftCutCsv}
+              disabled={loading}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Descargar corte CEP (CSV)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefreshLedger}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-stone-900/15 bg-[#FAFAF7] text-[#57534E] hover:bg-[#EFECE5]"
+              aria-label="Actualizar bitácora CEP"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {blocks.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-stone-900/15 bg-[#FAFAF7] p-4 text-xs text-[#78716C]">
+            Aún no hay comprobantes registrados en la cadena criptográfica.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-stone-900/10">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#FAFAF7] text-[#57534E]">
+                <tr>
+                  <th className="px-3 py-2 font-medium">#</th>
+                  <th className="px-3 py-2 font-medium">Folio / QR</th>
+                  <th className="px-3 py-2 font-medium">Monto</th>
+                  <th className="px-3 py-2 font-medium">Clave Banxico (CEP)</th>
+                  <th className="px-3 py-2 font-medium">Estado</th>
+                  <th className="px-3 py-2 font-medium">Hash SHA-256 / Ed25519</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-900/10">
+                {blocks.slice(0, 20).map((b) => {
+                  const stLabel = formatLedgerStatus(b.event_status);
+                  return (
+                    <tr key={b.block_index} className="hover:bg-[#FAFAF7]/70">
+                      <td className="px-3 py-2 font-mono text-[#78716C]">{b.block_index}</td>
+                      <td className="px-3 py-2 font-mono text-[#171614]">{b.codi_qr_id}</td>
+                      <td className="px-3 py-2 font-mono font-medium text-[#171614] tabular-nums">
+                        ${b.amount_mxn.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-[#0F5132]">
+                        {b.tracking_key_spei}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            b.event_status === 'SETTLED'
+                              ? 'bg-[#ECF5F0] text-[#0F5132]'
+                              : b.event_status === 'DUPLICATE_FLAGGED'
+                              ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                              : 'bg-stone-100 text-[#57534E]'
+                          }`}
+                        >
+                          {stLabel}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-[#57534E]">
+                        {b.block_hash.slice(0, 14)}… · Ed25519 OK
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

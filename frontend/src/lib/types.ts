@@ -1,6 +1,7 @@
 import { ColdKeyVaultFile } from './coldKeyCrypto';
 
 export type UserRole = 'ADMIN_OFFICE' | 'FIELD_TERMINAL';
+export type BusinessProfile = 'RESTAURANT' | 'COUNTER';
 
 export interface SectorPolicy {
   sectorId: string;

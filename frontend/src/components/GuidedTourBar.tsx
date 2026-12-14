@@ -31,7 +31,7 @@ export function GuidedTourBar({
       title: 'Activa tu negocio y llave de respaldo',
       hint: 'Elige un giro y crea tu archivo .sellokey',
       done: Boolean(session && hasVault),
-      actionLabel: 'Ir a Seguridad',
+      actionLabel: 'Ir a Gerente',
       onAction: onGoEscudo,
     },
     {
@@ -47,7 +47,7 @@ export function GuidedTourBar({
       title: 'Crea y confirma un cobro CoDi ($0.01 MXN)',
       hint: 'Emite un QR o aviso al celular y espera la confirmación del banco',
       done: hasSettled,
-      actionLabel: 'Ir a Cobros',
+      actionLabel: 'Ir a Caja Rápida',
       onAction: onGoComercio,
     },
     {
@@ -55,7 +55,7 @@ export function GuidedTourBar({
       title: 'Comprueba pagos repetidos y CEP',
       hint: 'Un segundo pago en el mismo QR se detiene y guarda la clave Banxico',
       done: hasDuplicate,
-      actionLabel: 'Probar en Cobros',
+      actionLabel: 'Probar en Caja Rápida',
       onAction: onGoComercio,
     },
     {

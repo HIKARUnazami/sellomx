@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { calculateTipAndTotalCents, splitAmountEquallyCents } from '../dist/utils/splitMath.js';
 
 const TEST_PORT = 3098;
 const BASE = `http://127.0.0.1:${TEST_PORT}`;
@@ -71,7 +72,13 @@ function buildSignedWebhookRequest(payloadObj, webhookId = `msg_${crypto.randomB
   };
 }
 
-async function createSession(alias, duressPin = '9999', sectorId = 'SEC_REPARTO', guardianPubKeyJwk = undefined) {
+async function createSession(
+  alias,
+  duressPin = '9999',
+  sectorId = 'SEC_REPARTO',
+  guardianPubKeyJwk = undefined,
+  extra = {}
+) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const coldPubKeyJwk = publicKey.export({ format: 'jwk' });
   const res = await fetch(`${BASE}/api/sessions`, {
@@ -85,6 +92,7 @@ async function createSession(alias, duressPin = '9999', sectorId = 'SEC_REPARTO'
       guardianPubKeyJwk,
       duressPin,
       privacyAccepted: true,
+      ...extra,
     }),
   });
   assert.equal(res.status, 201);
@@ -544,7 +552,205 @@ async function runAdversarialSuite() {
     console.log(`G4 BENCHMARK (n=80): p50=${p50.toFixed(2)}ms, p95=${p95.toFixed(2)}ms, p99=${p99.toFixed(2)}ms`);
     assert.ok(p95 < 20, `p95 (${p95.toFixed(2)} ms) superó el umbral de 20 ms`);
 
-    console.log('\nALL 18 ADVERSARIAL TESTS + BENCHMARK PASSED!');
+    // 19. split_math_cent_precision_zero_drift
+    const parts100 = splitAmountEquallyCents(10000, 3);
+    assert.deepEqual(parts100, [3334, 3333, 3333]);
+    assert.equal(
+      parts100.reduce((a, b) => a + b, 0),
+      10000
+    );
+    const tipCheck = calculateTipAndTotalCents(333.33, 15);
+    assert.equal(tipCheck.subtotalCents, 33333);
+    assert.equal(tipCheck.tipCents, 5000);
+    assert.equal(tipCheck.totalCents, 38333);
+    assert.equal(tipCheck.totalMxn, 383.33);
+    const parts383 = splitAmountEquallyCents(tipCheck.totalCents, 4);
+    assert.deepEqual(parts383, [9584, 9583, 9583, 9583]);
+    assert.equal(
+      parts383.reduce((a, b) => a + b, 0),
+      38333
+    );
+    console.log('19) split_math_cent_precision_zero_drift PASS');
+
+    // 20. parallel_split_orders_independent_ephemeral_keys
+    const { session: splitSession } = await createSession(
+      '5519200001',
+      '9999',
+      'SEC_REPARTO',
+      undefined,
+      { maxTxAmountMxn: 8000, hourlyLimitMxn: 20000 }
+    );
+    const splitResponses = await Promise.all(
+      [1, 2, 3, 4].map((idx) =>
+        fetch(`${BASE}/api/intents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: splitSession.sessionId,
+            channel: 'QR',
+            amountMxn: 100.0,
+            concept: `Mesa 8 · ${idx}/4`,
+          }),
+        })
+      )
+    );
+    const splitIntents = await Promise.all(
+      splitResponses.map(async (r) => {
+        assert.equal(r.status, 201);
+        return await r.json();
+      })
+    );
+    const uniqueIntentIds = new Set(splitIntents.map((i) => i.intentId));
+    const uniqueQrIds = new Set(splitIntents.map((i) => i.codiQrId));
+    assert.equal(uniqueIntentIds.size, 4);
+    assert.equal(uniqueQrIds.size, 4);
+
+    // Liquidar 3 órdenes y dejar la 4ª pendiente sin contaminación cruzada
+    for (let i = 0; i < 3; i++) {
+      const signed = buildSignedWebhookRequest({
+        type: 'codi.qr.payment_received',
+        transactionId: `pey_split_${i}_${crypto.randomBytes(4).toString('hex')}`,
+        codiQrId: splitIntents[i].codiQrId,
+        numRef: splitIntents[i].numRef,
+        amount: splitIntents[i].amountMxn,
+        datePaid: Math.floor(Date.now() / 1000),
+        metadata: {
+          trackingKey: `BANXICO-CEP-SPLIT-0${i + 1}`,
+          externalMetadata: { ephemeralIntentId: splitIntents[i].intentId },
+        },
+      });
+      const whRes = await fetch(`${BASE}/api/webhooks/pey`, {
+        method: 'POST',
+        headers: signed.headers,
+        body: signed.rawBody,
+      });
+      assert.equal(whRes.status, 200);
+      const whJson = await whRes.json();
+      assert.equal(whJson.ledgerStatus, 'SETTLED');
+    }
+    const checkAllIntents = await fetch(`${BASE}/api/intents`).then((r) => r.json());
+    const byId = new Map(checkAllIntents.map((i) => [i.intent_id, i]));
+    assert.equal(byId.get(splitIntents[0].intentId).status, 'SETTLED');
+    assert.equal(byId.get(splitIntents[1].intentId).status, 'SETTLED');
+    assert.equal(byId.get(splitIntents[2].intentId).status, 'SETTLED');
+    assert.equal(byId.get(splitIntents[3].intentId).status, 'PENDING');
+    console.log('20) parallel_split_orders_independent_ephemeral_keys PASS');
+
+    // 21. peak_batch_topup_20_concurrent_releases
+    const { session: topupSession } = await createSession(
+      '5519210002',
+      '9999',
+      'SEC_REPARTO',
+      undefined,
+      { maxTxAmountMxn: 8000, hourlyLimitMxn: 20000 }
+    );
+    const topupCreated = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        fetch(`${BASE}/api/intents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: topupSession.sessionId,
+            channel: 'QR',
+            amountMxn: 100.0,
+            concept: `Abono lote #${String(i + 1).padStart(2, '0')}`,
+          }),
+        }).then(async (r) => {
+          assert.equal(r.status, 201);
+          return await r.json();
+        })
+      )
+    );
+    const batchCeps = [];
+    await Promise.all(
+      topupCreated.map(async (intent, idx) => {
+        const cep = `BANXICO-CEP-PEAK-${String(idx + 1).padStart(3, '0')}`;
+        batchCeps.push(cep);
+        const signed = buildSignedWebhookRequest({
+          type: 'codi.qr.payment_received',
+          transactionId: `pey_peak_${idx}_${crypto.randomBytes(4).toString('hex')}`,
+          codiQrId: intent.codiQrId,
+          numRef: intent.numRef,
+          amount: intent.amountMxn,
+          datePaid: Math.floor(Date.now() / 1000),
+          metadata: {
+            trackingKey: cep,
+            externalMetadata: { ephemeralIntentId: intent.intentId },
+          },
+        });
+        const whRes = await fetch(`${BASE}/api/webhooks/pey`, {
+          method: 'POST',
+          headers: signed.headers,
+          body: signed.rawBody,
+        });
+        assert.equal(whRes.status, 200);
+        const whJson = await whRes.json();
+        assert.equal(whJson.ledgerStatus, 'SETTLED');
+      })
+    );
+    const peakLedger = await fetch(`${BASE}/api/ledger`).then((r) => r.json());
+    assert.equal(peakLedger.integrity.valid, true);
+    const peakCutCsv = await fetch(`${BASE}/api/reports/shift-cut`).then((r) => r.text());
+    for (const cep of batchCeps) {
+      assert.ok(peakCutCsv.includes(cep), `Falta CEP ${cep} en corte CSV`);
+    }
+    console.log('21) peak_batch_topup_20_concurrent_releases PASS');
+
+    // 22. shared_wifi_burst_rate_limit_resilience (default 240/min, no override)
+    const RATE_PORT = 3097;
+    const RATE_DB = path.resolve('./data/rate_limit_default_test.db');
+    for (const f of [RATE_DB, `${RATE_DB}-wal`, `${RATE_DB}-shm`]) {
+      if (fs.existsSync(f)) fs.rmSync(f, { force: true });
+    }
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.RATE_LIMIT_MAX;
+    const rateProc = spawn(process.execPath, ['dist/server.js'], {
+      env: {
+        ...cleanEnv,
+        PORT: String(RATE_PORT),
+        ALLOW_LOCAL_SIMULATION: 'true',
+        PEY_API_KEY: '',
+        PEY_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+        SERVER_PEPPER: 'test_pepper_rate_0123456789abcdef',
+        HASH_SALT: 'test_salt_rate_fedcba9876543210',
+        SQLITE_PATH: RATE_DB,
+      },
+      stdio: 'pipe',
+    });
+    try {
+      for (let i = 0; i < 30; i++) {
+        try {
+          const h = await fetch(`http://127.0.0.1:${RATE_PORT}/api/health`);
+          if (h.ok) break;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const burst = await Promise.all(
+        Array.from({ length: 40 }, (_, i) =>
+          fetch(`http://127.0.0.1:${RATE_PORT}${i % 2 === 0 ? '/api/health' : '/api/intents'}`)
+        )
+      );
+      for (const r of burst) {
+        assert.equal(r.status, 200, `Expected 200 without 429 burst throttling, got ${r.status}`);
+      }
+      console.log('22) shared_wifi_burst_rate_limit_resilience PASS');
+    } finally {
+      if (rateProc.exitCode === null) {
+        rateProc.kill('SIGTERM');
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 1500);
+          rateProc.once('exit', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      }
+      for (const f of [RATE_DB, `${RATE_DB}-wal`, `${RATE_DB}-shm`]) {
+        if (fs.existsSync(f)) fs.rmSync(f, { force: true });
+      }
+    }
+
+    console.log('\nALL 22 ADVERSARIAL TESTS + BENCHMARK PASSED!');
   } finally {
     if (proc.exitCode === null) {
       proc.kill('SIGTERM');
