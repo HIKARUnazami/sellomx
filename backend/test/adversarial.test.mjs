@@ -4,7 +4,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { calculateTipAndTotalCents, splitAmountEquallyCents } from '../dist/utils/splitMath.js';
+import {
+  applyDeferredPaymentCents,
+  buildCodiGroupedChainCents,
+  calculateTipAndTotalCents,
+  splitAmountEquallyCents,
+} from '../dist/utils/splitMath.js';
 
 const TEST_PORT = 3098;
 const BASE = `http://127.0.0.1:${TEST_PORT}`;
@@ -750,7 +755,177 @@ async function runAdversarialSuite() {
       }
     }
 
-    console.log('\nALL 22 ADVERSARIAL TESTS + BENCHMARK PASSED!');
+    // 23. deferred_non_uniform_split_independent_tips_exact_cents
+    const table3200Cents = 320000;
+    const p1Def = applyDeferredPaymentCents(table3200Cents, 0, 140000, 15);
+    assert.equal(p1Def.payerConsumptionCents, 140000);
+    assert.equal(p1Def.tipCents, 21000);
+    assert.equal(p1Def.payerTotalCents, 161000);
+    assert.equal(p1Def.newRemainingCents, 180000);
+    assert.equal(p1Def.isTableSettled, false);
+
+    const p2Def = applyDeferredPaymentCents(table3200Cents, 140000, 80000, 10);
+    assert.equal(p2Def.tipCents, 8000);
+    assert.equal(p2Def.payerTotalCents, 88000);
+    assert.equal(p2Def.newRemainingCents, 100000);
+    assert.equal(p2Def.isTableSettled, false);
+
+    const p3Def = applyDeferredPaymentCents(table3200Cents, 220000, 100000, 15);
+    assert.equal(p3Def.tipCents, 15000);
+    assert.equal(p3Def.payerTotalCents, 115000);
+    assert.equal(p3Def.newRemainingCents, 0);
+    assert.equal(p3Def.isTableSettled, true);
+
+    assert.equal(p1Def.payerConsumptionCents + p2Def.payerConsumptionCents + p3Def.payerConsumptionCents, 320000);
+    assert.equal(p1Def.tipCents + p2Def.tipCents + p3Def.tipCents, 44000);
+    assert.equal(p1Def.payerTotalCents + p2Def.payerTotalCents + p3Def.payerTotalCents, 364000);
+
+    assert.throws(
+      () => applyDeferredPaymentCents(table3200Cents, 220000, 100001, 15),
+      /PAYER_EXCEEDS_REMAINING_TABLE_CENTS/
+    );
+    console.log('23) deferred_non_uniform_split_independent_tips_exact_cents PASS');
+
+    // 24. deferred_split_parallel_settlement_and_shift_cut
+    const { session: defSession } = await createSession(
+      '5519230001',
+      '9999',
+      'SEC_REPARTO',
+      undefined,
+      { maxTxAmountMxn: 8000, hourlyLimitMxn: 20000 }
+    );
+    const defSpecs = [
+      { amountMxn: 1610.0, concept: 'Mesa 12 Dif · P1 +15%', cep: 'BANXICO-CEP-DIF-P1' },
+      { amountMxn: 880.0, concept: 'Mesa 12 Dif · P2 +10%', cep: 'BANXICO-CEP-DIF-P2' },
+      { amountMxn: 1150.0, concept: 'Mesa 12 Dif · P3 +15%', cep: 'BANXICO-CEP-DIF-P3' },
+    ];
+    const defCreated = await Promise.all(
+      defSpecs.map((spec) =>
+        fetch(`${BASE}/api/intents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: defSession.sessionId,
+            channel: 'QR',
+            amountMxn: spec.amountMxn,
+            concept: spec.concept,
+          }),
+        }).then(async (r) => {
+          assert.equal(r.status, 201);
+          return await r.json();
+        })
+      )
+    );
+    await Promise.all(
+      defCreated.map(async (intent, idx) => {
+        const signed = buildSignedWebhookRequest({
+          type: 'codi.qr.payment_received',
+          transactionId: `pey_def_${idx}_${crypto.randomBytes(4).toString('hex')}`,
+          codiQrId: intent.codiQrId,
+          numRef: intent.numRef,
+          amount: intent.amountMxn,
+          datePaid: Math.floor(Date.now() / 1000),
+          metadata: {
+            trackingKey: defSpecs[idx].cep,
+            externalMetadata: { ephemeralIntentId: intent.intentId },
+          },
+        });
+        const whRes = await fetch(`${BASE}/api/webhooks/pey`, {
+          method: 'POST',
+          headers: signed.headers,
+          body: signed.rawBody,
+        });
+        assert.equal(whRes.status, 200);
+        const whJson = await whRes.json();
+        assert.equal(whJson.ledgerStatus, 'SETTLED');
+      })
+    );
+    const defShiftJson = await fetch(`${BASE}/api/reports/shift-cut?format=json`).then((r) => r.json());
+    const defSettledRows = defShiftJson.rows.filter((r) =>
+      defSpecs.some((s) => s.cep === r.trackingKeySpei)
+    );
+    assert.equal(defSettledRows.length, 3);
+    const defSumMxn = defSettledRows.reduce((acc, r) => acc + Number(r.amountMxn || 0), 0);
+    assert.equal(Number(defSumMxn.toFixed(2)), 3640.0);
+    console.log('24) deferred_split_parallel_settlement_and_shift_cut PASS');
+
+    // 25. codi_8000_grouped_chain_exact_reconciliation
+    const chain12500 = buildCodiGroupedChainCents(1250000);
+    assert.deepEqual(chain12500.chunksCents, [800000, 450000]);
+    assert.equal(chain12500.totalChunks, 2);
+    assert.equal(chain12500.sumCents, 1250000);
+    assert.equal(chain12500.requiresGrouping, true);
+
+    const chain18500 = buildCodiGroupedChainCents(1850050);
+    assert.deepEqual(chain18500.chunksCents, [800000, 800000, 250050]);
+    assert.equal(chain18500.totalChunks, 3);
+    assert.equal(chain18500.sumCents, 1850050);
+    assert.equal(chain18500.requiresGrouping, true);
+
+    const { session: grpSession } = await createSession(
+      '5519250001',
+      '9999',
+      'SEC_REPARTO',
+      undefined,
+      { maxTxAmountMxn: 8000, hourlyLimitMxn: 20000 }
+    );
+    const grpSpecs = [
+      { amountMxn: 8000.0, concept: '[GRP-8001] Mesa Posada · Exh 1/2', cep: 'BANXICO-CEP-GRP8001-1' },
+      { amountMxn: 4500.0, concept: '[GRP-8001] Mesa Posada · Exh 2/2', cep: 'BANXICO-CEP-GRP8001-2' },
+    ];
+    const grpCreated = await Promise.all(
+      grpSpecs.map((spec) =>
+        fetch(`${BASE}/api/intents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: grpSession.sessionId,
+            channel: 'QR',
+            amountMxn: spec.amountMxn,
+            concept: spec.concept,
+          }),
+        }).then(async (r) => {
+          assert.equal(r.status, 201);
+          return await r.json();
+        })
+      )
+    );
+    await Promise.all(
+      grpCreated.map(async (intent, idx) => {
+        const signed = buildSignedWebhookRequest({
+          type: 'codi.qr.payment_received',
+          transactionId: `pey_grp_${idx}_${crypto.randomBytes(4).toString('hex')}`,
+          codiQrId: intent.codiQrId,
+          numRef: intent.numRef,
+          amount: intent.amountMxn,
+          datePaid: Math.floor(Date.now() / 1000),
+          metadata: {
+            trackingKey: grpSpecs[idx].cep,
+            externalMetadata: { ephemeralIntentId: intent.intentId },
+          },
+        });
+        const whRes = await fetch(`${BASE}/api/webhooks/pey`, {
+          method: 'POST',
+          headers: signed.headers,
+          body: signed.rawBody,
+        });
+        assert.equal(whRes.status, 200);
+        const whJson = await whRes.json();
+        assert.equal(whJson.ledgerStatus, 'SETTLED');
+      })
+    );
+    const grpShiftJson = await fetch(`${BASE}/api/reports/shift-cut?format=json`).then((r) => r.json());
+    const grpRows = grpShiftJson.rows.filter((r) => String(r.concept || '').includes('[GRP-8001]'));
+    assert.equal(grpRows.length, 2);
+    assert.ok(grpRows.some((r) => r.trackingKeySpei === 'BANXICO-CEP-GRP8001-1'));
+    assert.ok(grpRows.some((r) => r.trackingKeySpei === 'BANXICO-CEP-GRP8001-2'));
+    const grpSumMxn = grpRows.reduce((acc, r) => acc + Number(r.amountMxn || 0), 0);
+    assert.equal(Number(grpSumMxn.toFixed(2)), 12500.0);
+    const grpCsv = await fetch(`${BASE}/api/reports/shift-cut?format=csv`).then((r) => r.text());
+    assert.ok(grpCsv.includes('[GRP-8001]'));
+    console.log('25) codi_8000_grouped_chain_exact_reconciliation PASS');
+
+    console.log('\nALL 25 ADVERSARIAL TESTS + BENCHMARK PASSED!');
   } finally {
     if (proc.exitCode === null) {
       proc.kill('SIGTERM');

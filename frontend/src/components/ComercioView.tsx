@@ -20,10 +20,15 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  applyDeferredPaymentCents,
+  buildCodiGroupedChainCents,
   buildCompactConcept,
+  buildGroupedExhibitionConcept,
   calculateTipAndTotalCents,
   centsToMxn,
+  generateCodiGroupId,
   mxnToCents,
+  parseCodiGroupTag,
   splitAmountEquallyCents,
 } from '../lib/splitMath';
 import { formatIntentStatus, formatSessionStatus } from '../lib/labels';
@@ -83,6 +88,8 @@ const TOPUP_AMOUNTS = ['100', '250', '500', '1000'];
 const EXPRESS_TIP_PRESETS = [0, 10, 15];
 const TIP_OPTIONS = [0, 10, 15, 20];
 const EQUAL_SPLIT_OPTIONS = [2, 3, 4, 5, 6];
+const CODI_MAX_TX_CENTS = 800000;
+const CODI_MAX_GROUPED_CENTS = 4000000;
 
 function formatCountdown(secondsLeft: number): string {
   const clamped = Math.max(0, secondsLeft);
@@ -157,9 +164,16 @@ export function ComercioView({
   const [splitMesa, setSplitMesa] = useState('Mesa 12');
   const [splitTotalInput, setSplitTotalInput] = useState('600.00');
   const [splitTipPct, setSplitTipPct] = useState<number>(10);
-  const [splitType, setSplitType] = useState<'EQUAL' | 'CUSTOM'>('EQUAL');
+  const [splitType, setSplitType] = useState<'EQUAL' | 'DEFERRED'>('EQUAL');
   const [splitParts, setSplitParts] = useState<number>(3);
-  const [customShares, setCustomShares] = useState<string[]>(['300.00', '300.00']);
+  const [deferredAllocatedCents, setDeferredAllocatedCents] = useState<number>(0);
+  const [deferredPayerIndex, setDeferredPayerIndex] = useState<number>(1);
+  const [deferredConsumptionInput, setDeferredConsumptionInput] = useState<string>('1400.00');
+  const [deferredTipPct, setDeferredTipPct] = useState<number>(15);
+  const [deferredTipMode, setDeferredTipMode] = useState<'PRESET' | 'CUSTOM'>('PRESET');
+  const [deferredCustomTip, setDeferredCustomTip] = useState<string>('18');
+  const [pendingExpressGroupId, setPendingExpressGroupId] = useState<string>(() => generateCodiGroupId());
+  const [pendingSplitGroupId, setPendingSplitGroupId] = useState<string>(() => generateCodiGroupId());
 
   // Top-up / on-demand reload state
   const [topupAmount, setTopupAmount] = useState('250');
@@ -181,6 +195,14 @@ export function ComercioView({
       : expressTipPct;
   const effectiveExpressTip = businessProfile === 'RESTAURANT' ? activeExpressTip : 0;
   const effectiveSplitTip = businessProfile === 'RESTAURANT' ? splitTipPct : 0;
+  const parsedDeferredCustomTip = Number(deferredCustomTip);
+  const activeDeferredTip =
+    deferredTipMode === 'CUSTOM'
+      ? Number.isFinite(parsedDeferredCustomTip)
+        ? Math.min(100, Math.max(0, parsedDeferredCustomTip))
+        : 0
+      : deferredTipPct;
+  const effectiveDeferredTip = businessProfile === 'RESTAURANT' ? activeDeferredTip : 0;
 
   const expressCalc = useMemo(() => {
     const num = Number(amount);
@@ -194,6 +216,15 @@ export function ComercioView({
     }
   }, [amount, effectiveExpressTip]);
 
+  const expressGroupChain = useMemo(() => {
+    if (expressCalc.totalCents <= 0 || expressCalc.totalCents > CODI_MAX_GROUPED_CENTS) return null;
+    try {
+      return buildCodiGroupedChainCents(expressCalc.totalCents, CODI_MAX_TX_CENTS, 5);
+    } catch {
+      return null;
+    }
+  }, [expressCalc.totalCents]);
+
   const splitCalc = useMemo(() => {
     const num = Number(splitTotalInput);
     if (!Number.isFinite(num) || num <= 0) {
@@ -203,23 +234,29 @@ export function ComercioView({
         totalCents: 0,
         totalMxn: 0,
         equalPartsCents: [] as number[],
-        customAssignedCents: 0,
-        remainingCents: 0,
+        deferredRemainingCents: 0,
       };
     }
     try {
-      const base = calculateTipAndTotalCents(num, effectiveSplitTip);
-      const equalPartsCents = base.totalCents > 0 ? splitAmountEquallyCents(base.totalCents, splitParts) : [];
-      const customAssignedCents = customShares.reduce((sum, v) => {
-        const parsed = Number(v);
-        if (!Number.isFinite(parsed) || parsed <= 0) return sum;
-        return sum + mxnToCents(parsed);
-      }, 0);
+      const tableBaseCents = mxnToCents(num);
+      const base =
+        splitType === 'EQUAL'
+          ? calculateTipAndTotalCents(num, effectiveSplitTip)
+          : {
+              subtotalCents: tableBaseCents,
+              tipCents: 0,
+              totalCents: tableBaseCents,
+              totalMxn: centsToMxn(tableBaseCents),
+            };
+      const equalPartsCents =
+        splitType === 'EQUAL' && base.totalCents > 0
+          ? splitAmountEquallyCents(base.totalCents, splitParts)
+          : [];
+      const safeAllocated = Math.min(deferredAllocatedCents, tableBaseCents);
       return {
         ...base,
         equalPartsCents,
-        customAssignedCents,
-        remainingCents: base.totalCents - customAssignedCents,
+        deferredRemainingCents: Math.max(0, tableBaseCents - safeAllocated),
       };
     } catch {
       return {
@@ -228,11 +265,65 @@ export function ComercioView({
         totalCents: 0,
         totalMxn: 0,
         equalPartsCents: [],
-        customAssignedCents: 0,
-        remainingCents: 0,
+        deferredRemainingCents: 0,
       };
     }
-  }, [splitTotalInput, effectiveSplitTip, splitParts, customShares]);
+  }, [splitTotalInput, effectiveSplitTip, splitParts, splitType, deferredAllocatedCents]);
+
+  const deferredPreview = useMemo(() => {
+    if (splitType !== 'DEFERRED' || splitCalc.subtotalCents <= 0) {
+      return { result: null, error: null as string | null, groupChain: null };
+    }
+    const num = Number(deferredConsumptionInput);
+    if (!Number.isFinite(num) || num <= 0) {
+      return { result: null, error: null as string | null, groupChain: null };
+    }
+    try {
+      const payerCents = mxnToCents(num);
+      const safeAllocated = Math.min(deferredAllocatedCents, splitCalc.subtotalCents);
+      const res = applyDeferredPaymentCents(
+        splitCalc.subtotalCents,
+        safeAllocated,
+        payerCents,
+        effectiveDeferredTip
+      );
+      const groupChain =
+        res.payerTotalCents > 0 && res.payerTotalCents <= CODI_MAX_GROUPED_CENTS
+          ? buildCodiGroupedChainCents(res.payerTotalCents, CODI_MAX_TX_CENTS, 5)
+          : null;
+      return { result: res, error: null as string | null, groupChain };
+    } catch (err) {
+      return {
+        result: null,
+        error:
+          err instanceof Error && err.message === 'PAYER_EXCEEDS_REMAINING_TABLE_CENTS'
+            ? 'Supera el saldo restante de la mesa.'
+            : 'Monto inválido.',
+        groupChain: null,
+      };
+    }
+  }, [splitType, splitCalc.subtotalCents, deferredConsumptionInput, deferredAllocatedCents, effectiveDeferredTip]);
+
+  const equalGroupChain = useMemo(() => {
+    if (splitType !== 'EQUAL' || splitCalc.equalPartsCents.length === 0) return null;
+    const expanded: number[] = [];
+    for (const partCents of splitCalc.equalPartsCents) {
+      if (partCents <= CODI_MAX_TX_CENTS) {
+        expanded.push(partCents);
+      } else {
+        try {
+          const ch = buildCodiGroupedChainCents(partCents, CODI_MAX_TX_CENTS, 5);
+          expanded.push(...ch.chunksCents);
+        } catch {
+          return null;
+        }
+      }
+    }
+    return {
+      chunksCents: expanded,
+      requiresGrouping: splitCalc.equalPartsCents.some((c) => c > CODI_MAX_TX_CENTS),
+    };
+  }, [splitType, splitCalc.equalPartsCents]);
 
   const settledTotalMxn = useMemo(
     () =>
@@ -305,6 +396,38 @@ export function ComercioView({
     return items.slice(0, 24);
   }, [recentIntents, blocks, blockByQrId]);
 
+  // Shared group tracking for accounts split across > $8,000 MXN CoDi exhibitions (`[GRP-XXXX]`)
+  const groupSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { groupId: string; totalCount: number; settledCount: number; totalCents: number; paidCents: number }
+    >();
+    for (const entry of boardEntries) {
+      const tag = parseCodiGroupTag(entry.concept);
+      if (!tag) continue;
+      const amtCents = mxnToCents(entry.amountMxn);
+      const cur = map.get(tag.groupId) || {
+        groupId: tag.groupId,
+        totalCount: tag.totalParts ?? 0,
+        settledCount: 0,
+        totalCents: 0,
+        paidCents: 0,
+      };
+      cur.totalCents += amtCents;
+      cur.totalCount = Math.max(cur.totalCount, tag.totalParts ?? 0);
+      if (entry.status === 'SETTLED') {
+        cur.settledCount += 1;
+        cur.paidCents += amtCents;
+      }
+      map.set(tag.groupId, cur);
+    }
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      totalCount: Math.max(g.totalCount, 1),
+      isComplete: g.settledCount >= Math.max(g.totalCount, 1),
+    }));
+  }, [boardEntries]);
+
   const canOperate =
     (role === 'ADMIN_OFFICE' && session?.status === 'ACTIVE') ||
     (role === 'FIELD_TERMINAL' && Boolean(pairedTerminal) && (!session || session.status === 'ACTIVE'));
@@ -319,7 +442,22 @@ export function ComercioView({
     e.preventDefault();
     if (expressCalc.totalMxn <= 0) return;
     const tipSuffix = effectiveExpressTip > 0 ? ` (+${effectiveExpressTip}%)` : '';
-    const finalConcept = buildCompactConcept(`${concept || 'Cobro rápido'}${tipSuffix}`);
+    const baseLabel = concept || 'Cobro rápido';
+
+    if (expressGroupChain?.requiresGrouping) {
+      const gid = pendingExpressGroupId;
+      const orders = expressGroupChain.chunksCents.map((cents, idx) => ({
+        channel,
+        amountMxn: centsToMxn(cents),
+        concept: buildGroupedExhibitionConcept(gid, baseLabel, idx + 1, expressGroupChain.totalChunks),
+        phoneNumber: channel === 'PUSH' ? phonePush : undefined,
+      }));
+      await onCreateDirectIntents(orders);
+      setPendingExpressGroupId(generateCodiGroupId());
+      return;
+    }
+
+    const finalConcept = buildCompactConcept(`${baseLabel}${tipSuffix}`);
     await onCreateDirectIntents([
       {
         channel,
@@ -332,10 +470,23 @@ export function ComercioView({
 
   async function submitSplit(e: React.FormEvent) {
     e.preventDefault();
-    if (splitCalc.totalCents <= 0) return;
-    const tipLabel = effectiveSplitTip > 0 ? ` +${effectiveSplitTip}%` : '';
 
     if (splitType === 'EQUAL') {
+      if (splitCalc.totalCents <= 0) return;
+      const tipLabel = effectiveSplitTip > 0 ? ` +${effectiveSplitTip}%` : '';
+
+      if (equalGroupChain?.requiresGrouping) {
+        const gid = pendingSplitGroupId;
+        const orders = equalGroupChain.chunksCents.map((cents, idx) => ({
+          channel: 'QR' as const,
+          amountMxn: centsToMxn(cents),
+          concept: buildGroupedExhibitionConcept(gid, splitMesa, idx + 1, equalGroupChain.chunksCents.length),
+        }));
+        await onCreateDirectIntents(orders);
+        setPendingSplitGroupId(generateCodiGroupId());
+        return;
+      }
+
       const orders = splitCalc.equalPartsCents.map((cents, idx) => ({
         channel: 'QR' as const,
         amountMxn: centsToMxn(cents),
@@ -345,18 +496,33 @@ export function ComercioView({
       return;
     }
 
-    if (splitCalc.remainingCents !== 0) return;
-    const validCustom = customShares
-      .map((s) => Number(s))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (validCustom.length === 0) return;
+    if (!deferredPreview.result) return;
+    const res = deferredPreview.result;
+    const tipLabel = effectiveDeferredTip > 0 ? ` +${effectiveDeferredTip}%` : '';
+    const baseLabel = `${splitMesa} · P${deferredPayerIndex}${tipLabel}`;
 
-    const orders = validCustom.map((val, idx) => ({
-      channel: 'QR' as const,
-      amountMxn: Number(val.toFixed(2)),
-      concept: buildCompactConcept(`${splitMesa} · Parte ${idx + 1}${tipLabel}`),
-    }));
-    await onCreateDirectIntents(orders);
+    if (deferredPreview.groupChain?.requiresGrouping) {
+      const gid = pendingSplitGroupId;
+      const orders = deferredPreview.groupChain.chunksCents.map((cents, idx) => ({
+        channel: 'QR' as const,
+        amountMxn: centsToMxn(cents),
+        concept: buildGroupedExhibitionConcept(gid, baseLabel, idx + 1, deferredPreview.groupChain!.totalChunks),
+      }));
+      await onCreateDirectIntents(orders);
+      setPendingSplitGroupId(generateCodiGroupId());
+    } else {
+      await onCreateDirectIntents([
+        {
+          channel: 'QR' as const,
+          amountMxn: centsToMxn(res.payerTotalCents),
+          concept: buildCompactConcept(baseLabel),
+        },
+      ]);
+    }
+
+    setDeferredAllocatedCents((prev) => Math.min(splitCalc.subtotalCents, prev + res.payerConsumptionCents));
+    setDeferredPayerIndex((prev) => prev + 1);
+    setDeferredConsumptionInput('');
   }
 
   async function submitTopup(e: React.FormEvent) {
@@ -541,7 +707,7 @@ export function ComercioView({
                     type="number"
                     step="0.01"
                     min={0.01}
-                    max={8000}
+                    max={40000}
                     value={amount}
                     onChange={(e) => onAmountChange(e.target.value)}
                     className="h-12 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] pl-8 pr-14 font-mono text-2xl font-semibold text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
@@ -635,6 +801,27 @@ export function ComercioView({
                 </div>
               )}
 
+              {expressGroupChain?.requiresGrouping && (
+                <div className="rounded-xl border border-[#0F5132]/25 bg-[#ECF5F0] p-3 space-y-2 text-xs text-[#0F5132]">
+                  <p className="leading-relaxed">
+                    Este cobro supera el límite por operación CoDi (<strong className="font-mono">$8,000 MXN</strong>).
+                    SelloMX lo agrupa automáticamente en{' '}
+                    <strong>{expressGroupChain.totalChunks} exhibiciones enlazadas</strong> bajo un mismo folio
+                    contable (<strong className="font-mono">{pendingExpressGroupId}</strong>) para cuadrar tu Corte CEP / CFDI 4.0.
+                  </p>
+                  <div className="rounded-lg border border-[#0F5132]/15 bg-white/85 px-2.5 py-2 space-y-1 font-mono tabular-nums">
+                    {expressGroupChain.chunksCents.map((cents, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-[11px] text-[#171614]">
+                        <span>
+                          Exhibición {idx + 1}/{expressGroupChain.totalChunks}
+                        </span>
+                        <span className="font-semibold text-[#0F5132]">${centsToMxn(cents).toFixed(2)} MXN</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="express-concept" className="block text-xs font-medium text-[#57534E] mb-1">
                   Mesa / Pedido / Caja (máx. 40 caracteres)
@@ -686,13 +873,20 @@ export function ComercioView({
 
               <button
                 type="submit"
-                disabled={loading || !canOperate || expressCalc.totalMxn <= 0}
+                disabled={
+                  loading ||
+                  !canOperate ||
+                  expressCalc.totalMxn <= 0 ||
+                  expressCalc.totalCents > CODI_MAX_GROUPED_CENTS
+                }
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx disabled:opacity-40"
               >
                 <QrCode className="h-4 w-4" strokeWidth={1.75} />
                 <span>
                   {loading
                     ? 'Generando cobro…'
+                    : expressGroupChain?.requiresGrouping
+                    ? `Emitir cadena agrupada (${expressGroupChain.totalChunks} exhibiciones)`
                     : `Generar cobro CoDi ($${expressCalc.totalMxn.toFixed(2)} MXN)`}
                 </span>
               </button>
@@ -727,7 +921,7 @@ export function ComercioView({
                     type="number"
                     step="0.01"
                     min={0.05}
-                    max={8000}
+                    max={40000}
                     value={splitTotalInput}
                     onChange={(e) => setSplitTotalInput(e.target.value)}
                     className="h-9 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm font-semibold text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
@@ -736,7 +930,7 @@ export function ComercioView({
                 </div>
               </div>
 
-              {businessProfile === 'RESTAURANT' && (
+              {businessProfile === 'RESTAURANT' && splitType === 'EQUAL' && (
                 <div>
                   <span className="block text-xs font-medium text-[#57534E] mb-1">Propina de la mesa</span>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -759,7 +953,9 @@ export function ComercioView({
               )}
 
               <div className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0]/70 px-3 py-2 flex items-center justify-between text-xs">
-                <span className="text-[#0F5132] font-medium">Total exacto a dividir:</span>
+                <span className="text-[#0F5132] font-medium">
+                  {splitType === 'EQUAL' ? 'Total exacto a dividir:' : 'Consumo total de la mesa:'}
+                </span>
                 <span className="font-mono font-semibold text-[#0F5132] tabular-nums">
                   ${splitCalc.totalMxn.toFixed(2)} MXN
                 </span>
@@ -777,12 +973,12 @@ export function ComercioView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSplitType('CUSTOM')}
+                  onClick={() => setSplitType('DEFERRED')}
                   className={`h-8 rounded-lg text-xs font-medium ${
-                    splitType === 'CUSTOM' ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
+                    splitType === 'DEFERRED' ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
                   }`}
                 >
-                  Personalizado
+                  Por consumo (Diferido)
                 </button>
               </div>
 
@@ -814,51 +1010,166 @@ export function ComercioView({
                       </div>
                     ))}
                   </div>
+                  {equalGroupChain?.requiresGrouping && (
+                    <div className="rounded-lg border border-[#0F5132]/25 bg-[#ECF5F0] px-3 py-2 text-xs text-[#0F5132]">
+                      Una parte supera <strong className="font-mono">$8,000 MXN</strong>: se agrupará en{' '}
+                      <strong>{equalGroupChain.chunksCents.length} exhibiciones</strong> bajo folio{' '}
+                      <strong className="font-mono">{pendingSplitGroupId}</strong>.
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {customShares.map((val, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <span className="w-24 text-xs text-[#57534E]">Comensal {idx + 1}</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0.01}
-                        value={val}
-                        onChange={(e) =>
-                          setCustomShares((prev) => prev.map((item, i) => (i === idx ? e.target.value : item)))
-                        }
-                        className="h-8 flex-1 rounded-md border border-stone-900/15 bg-[#FAFAF7] px-2.5 font-mono text-xs text-[#171614] tabular-nums"
+                <div className="space-y-3">
+                  {/* Barra viva de saldo de mesa */}
+                  <div className="rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                      <span className="text-[#57534E]">
+                        Total mesa: <strong className="text-[#171614]">${splitCalc.subtotalCents > 0 ? centsToMxn(splitCalc.subtotalCents).toFixed(2) : '0.00'}</strong>
+                      </span>
+                      <span className="text-[#0F5132]">
+                        Cubierto: <strong>${centsToMxn(Math.min(deferredAllocatedCents, splitCalc.subtotalCents)).toFixed(2)}</strong>
+                      </span>
+                      <span className={splitCalc.deferredRemainingCents === 0 ? 'text-[#0F5132] font-semibold' : 'text-[#B45309] font-semibold'}>
+                        Restante: ${centsToMxn(splitCalc.deferredRemainingCents).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFECE5]">
+                      <div
+                        className="h-full bg-[#0F5132] transition-all ease-sellomx"
+                        style={{
+                          width: `${
+                            splitCalc.subtotalCents > 0
+                              ? Math.min(100, Math.round((Math.min(deferredAllocatedCents, splitCalc.subtotalCents) / splitCalc.subtotalCents) * 100))
+                              : 0
+                          }%`,
+                        }}
                       />
-                      {customShares.length > 2 && (
+                    </div>
+                    {deferredAllocatedCents > 0 && (
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#78716C]">Pagador #{deferredPayerIndex} en curso</span>
                         <button
                           type="button"
-                          onClick={() => setCustomShares((prev) => prev.filter((_, i) => i !== idx))}
-                          aria-label={`Quitar comensal ${idx + 1}`}
-                          className="rounded p-1 text-[#78716C] hover:text-[#B91C1C]"
+                          onClick={() => {
+                            setDeferredAllocatedCents(0);
+                            setDeferredPayerIndex(1);
+                          }}
+                          className="font-medium text-[#0F5132] hover:underline"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          Reiniciar mesa
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <label htmlFor="deferred-consumption" className="text-xs font-medium text-[#57534E]">
+                        ¿Cuánto consume este pagador? (MXN)
+                      </label>
+                      {splitCalc.deferredRemainingCents > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeferredConsumptionInput(centsToMxn(splitCalc.deferredRemainingCents).toFixed(2))
+                          }
+                          className="rounded-md border border-[#0F5132]/30 bg-[#ECF5F0] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0F5132] hover:bg-[#DCECE3]"
+                        >
+                          Cobrar resto (${centsToMxn(splitCalc.deferredRemainingCents).toFixed(2)})
                         </button>
                       )}
                     </div>
-                  ))}
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setCustomShares((prev) => [...prev, '0.00'])}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5132] hover:underline"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Agregar comensal</span>
-                    </button>
-                    <span
-                      className={`font-mono text-xs font-medium tabular-nums ${
-                        splitCalc.remainingCents === 0 ? 'text-[#0F5132]' : 'text-[#B45309]'
-                      }`}
-                    >
-                      Restante por asignar: ${(splitCalc.remainingCents / 100).toFixed(2)}
-                    </span>
+                    <input
+                      id="deferred-consumption"
+                      type="number"
+                      step="0.01"
+                      min={0.01}
+                      max={40000}
+                      value={deferredConsumptionInput}
+                      onChange={(e) => setDeferredConsumptionInput(e.target.value)}
+                      placeholder="Ej. 1400.00"
+                      className="h-10 w-full rounded-lg border border-stone-900/15 bg-[#FAFAF7] px-3 font-mono text-sm font-semibold text-[#171614] tabular-nums focus:border-[#0F5132] focus:outline-none"
+                    />
                   </div>
+
+                  {businessProfile === 'RESTAURANT' && (
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#57534E]">
+                        Propina independiente sobre este consumo
+                      </span>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {EXPRESS_TIP_PRESETS.map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => {
+                              setDeferredTipMode('PRESET');
+                              setDeferredTipPct(pct);
+                            }}
+                            className={`h-8 rounded-lg border font-mono text-xs tabular-nums ${
+                              deferredTipMode === 'PRESET' && deferredTipPct === pct
+                                ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
+                                : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E]'
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setDeferredTipMode('CUSTOM')}
+                          className={`h-8 rounded-lg border text-xs font-medium ${
+                            deferredTipMode === 'CUSTOM'
+                              ? 'border-[#0F5132] bg-[#ECF5F0] font-semibold text-[#0F5132]'
+                              : 'border-stone-900/10 bg-[#FAFAF7] text-[#57534E]'
+                          }`}
+                        >
+                          Otra
+                        </button>
+                      </div>
+                      {deferredTipMode === 'CUSTOM' && (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor="deferred-custom-tip" className="text-xs text-[#57534E]">
+                            Propina (%):
+                          </label>
+                          <input
+                            id="deferred-custom-tip"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="1"
+                            value={deferredCustomTip}
+                            onChange={(e) => setDeferredCustomTip(e.target.value)}
+                            className="h-8 w-24 rounded-md border border-stone-900/15 bg-[#FAFAF7] px-2.5 font-mono text-xs text-[#171614] tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {deferredPreview.error && (
+                    <div className="rounded-lg border border-[#B91C1C]/25 bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]">
+                      {deferredPreview.error}
+                    </div>
+                  )}
+
+                  {deferredPreview.result && (
+                    <div className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0]/70 px-3 py-2 font-mono text-xs text-[#0F5132] tabular-nums space-y-1">
+                      <div>
+                        {businessProfile === 'RESTAURANT'
+                          ? `Base: $${centsToMxn(deferredPreview.result.payerConsumptionCents).toFixed(2)} + Propina: $${centsToMxn(
+                              deferredPreview.result.tipCents
+                            ).toFixed(2)} = Cobro QR: $${centsToMxn(deferredPreview.result.payerTotalCents).toFixed(2)} MXN`
+                          : `Cobro QR: $${centsToMxn(deferredPreview.result.payerTotalCents).toFixed(2)} MXN`}
+                      </div>
+                      {deferredPreview.groupChain?.requiresGrouping && (
+                        <div>
+                          Supera $8,000 MXN → {deferredPreview.groupChain.totalChunks} exhibiciones enlazadas (
+                          {pendingSplitGroupId}).
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -867,16 +1178,27 @@ export function ComercioView({
                 disabled={
                   loading ||
                   !canOperate ||
-                  splitCalc.totalCents <= 0 ||
-                  (splitType === 'CUSTOM' && splitCalc.remainingCents !== 0)
+                  splitCalc.subtotalCents <= 0 ||
+                  (splitType === 'EQUAL' && !equalGroupChain) ||
+                  (splitType === 'DEFERRED' && !deferredPreview.result)
                 }
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F5132] px-4 text-sm font-medium text-white hover:bg-[#0B3B24] transition-colors ease-sellomx disabled:opacity-40"
               >
                 <Split className="h-4 w-4" strokeWidth={1.75} />
                 <span>
                   {loading
-                    ? 'Generando órdenes paralelas…'
-                    : `Generar ${splitType === 'EQUAL' ? splitParts : customShares.length} cobros en paralelo`}
+                    ? 'Generando órdenes…'
+                    : splitType === 'EQUAL'
+                    ? equalGroupChain?.requiresGrouping
+                      ? `Emitir cadena agrupada (${equalGroupChain.chunksCents.length} exhibiciones)`
+                      : `Generar ${splitParts} cobros en paralelo`
+                    : deferredPreview.groupChain?.requiresGrouping
+                    ? `Emitir cadena agrupada (${deferredPreview.groupChain.totalChunks} exhibiciones)`
+                    : deferredPreview.result
+                    ? `Emitir QR Pagador #${deferredPayerIndex} ($${centsToMxn(
+                        deferredPreview.result.payerTotalCents
+                      ).toFixed(2)} MXN)`
+                    : 'Ingresa el consumo de este pagador'}
                 </span>
               </button>
             </form>
@@ -1118,6 +1440,31 @@ export function ComercioView({
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Cadenas agrupadas >$8,000 MXN */}
+          {groupSummaries.length > 0 && (
+            <div className="space-y-1.5">
+              {groupSummaries.map((g) => (
+                <div
+                  key={g.groupId}
+                  className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
+                    g.isComplete
+                      ? 'border-[#0F5132]/30 bg-[#ECF5F0] text-[#0F5132]'
+                      : 'border-[#B45309]/25 bg-[#FFFBEB] text-[#B45309]'
+                  }`}
+                >
+                  <span className="font-semibold">
+                    {g.isComplete
+                      ? `Grupo ${g.groupId}: ${g.settledCount}/${g.totalCount} · Cuenta saldada`
+                      : `Grupo ${g.groupId}: ${g.settledCount}/${g.totalCount} pagada ($${centsToMxn(
+                          g.paidCents
+                        ).toFixed(2)} / $${centsToMxn(g.totalCents).toFixed(2)})`}
+                  </span>
+                  <span>${centsToMxn(g.totalCents).toFixed(2)} MXN</span>
+                </div>
+              ))}
             </div>
           )}
 
