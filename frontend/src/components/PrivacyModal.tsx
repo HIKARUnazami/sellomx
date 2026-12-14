@@ -45,11 +45,11 @@ export function PrivacyModal({ open, onClose }: PrivacyModalProps) {
         </div>
 
         <p className="text-xs leading-relaxed text-[#57534E]">
-          SelloMX trata los datos de identificación (teléfono o alias) únicamente para generar Mensajes de Cobro CoDi a
-          través de la API de Pey (Koshi, S.A. de C.V. actúa como encargado tecnológico y no custodia fondos). Tu Llave
-          Fría se cifra 100% en tu navegador y nunca se transmite en claro. En esta bitácora solo se almacenan hashes
-          SHA-256 con sal y claves de rastreo SPEI para auditoría. No ingreses datos personales reales de terceros en
-          esta demo pública.
+          SelloMX opera con liquidación directa a la cuenta bancaria del comercio, privacidad por diseño bajo la
+          LFPDPPP mediante identificadores anonimizados (hashes irreversibles con sal) y consumo directo de la API
+          oficial de Pey. Tu llave de respaldo se cifra al 100% en tu navegador y el historial conserva únicamente
+          sellos digitales y claves de rastreo Banxico (CEP) para conciliación. Utiliza solo alias de prueba en esta
+          demo pública.
         </p>
 
         <div className="flex justify-end pt-1">

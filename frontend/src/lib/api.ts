@@ -44,6 +44,18 @@ export function fetchLedger(): Promise<{ integrity: LedgerIntegrity; blocks: Led
   return apiRequest<{ integrity: LedgerIntegrity; blocks: LedgerBlock[] }>('/api/ledger');
 }
 
+export async function downloadShiftCutCsv(): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`${API_BASE}/api/reports/shift-cut?format=csv`);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : `sellomx_corte_cep_${new Date().toISOString().slice(0, 10)}.csv`;
+  return { blob, filename };
+}
+
 interface RawIntentRow {
   intent_id: string;
   session_id: string;

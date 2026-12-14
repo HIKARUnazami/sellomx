@@ -1,7 +1,7 @@
 # Declaración de Componentes y Licencias de Terceros
 
 ## 1. Implementación original del proyecto
-El código fuente de SelloMX (`backend/` y `frontend/`), la integración con el API de Pey (`POST /codi/qr`, `POST /codi/pn`, `Standard Webhooks`), el catálogo de políticas por giro, la separación de roles Oficina vs. Terminal de Calle, las transacciones atómicas de idempotencia anti-doble-pago (`BEGIN IMMEDIATE`), la bitácora encadenada `SHA-256 + Ed25519`, la bóveda local `.sellokey` (`ECDSA P-256 + PBKDF2-SHA256 + AES-256-GCM`), el protocolo Kill-Switch con protección anti-replay, el flujo de recuperación en 3 niveles y las suites de pruebas automatizadas (`e2e.test.mjs` y `adversarial.test.mjs`) fueron desarrollados íntegramente para este proyecto durante el Hackatón México 2026.
+El código fuente de SelloMX (`backend/` y `frontend/`), la integración con el API de Pey (`POST /codi/qr`, `POST /codi/pn`, `Standard Webhooks`), el catálogo de políticas por giro, la separación de roles Oficina vs. Terminal de Calle, las transacciones atómicas de idempotencia anti-doble-pago (`BEGIN IMMEDIATE`), el módulo de solo lectura **Corte de turno CEP para CFDI 4.0** (`GET /api/reports/shift-cut`), la bitácora encadenada `SHA-256 + Ed25519`, la bóveda local `.sellokey` (`ECDSA P-256 + PBKDF2-SHA256 + AES-256-GCM`), el protocolo Kill-Switch con protección anti-replay, el flujo de recuperación en 3 niveles y las suites de pruebas automatizadas (`e2e.test.mjs` y `adversarial.test.mjs`) fueron desarrollados íntegramente para este proyecto durante el Hackatón México 2026.
 
 ## 2. Librerías de código abierto y servicios externos
 Todas las dependencias declaradas en el proyecto se utilizan bajo sus licencias originales:

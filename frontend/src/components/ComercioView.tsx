@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  Download,
   FileCheck2,
   QrCode,
   ShieldAlert,
@@ -43,6 +44,7 @@ interface ComercioViewProps {
   blocks: LedgerBlock[];
   integrity: LedgerIntegrity;
   onRefreshLedger: () => void;
+  onDownloadShiftCutCsv: () => void;
   incidents: DuplicateIncident[];
   onResolveIncident: (incidentId: string) => void;
   loading: boolean;
@@ -97,6 +99,7 @@ export function ComercioView({
   blocks,
   integrity,
   onRefreshLedger,
+  onDownloadShiftCutCsv,
   incidents,
   onResolveIncident,
   loading,
@@ -140,7 +143,7 @@ export function ComercioView({
             {role === 'FIELD_TERMINAL' ? 'Cobros en calle o reparto' : 'Cobros e historial'}
           </h1>
           <p className="mt-1 text-sm text-[#57534E]">
-            Crea códigos CoDi válidos por un solo pago, recibe confirmación del banco al instante y revisa tus comprobantes
+            Códigos CoDi dinámicos contra calcomanías falsas, confirmación ciega en vivo para tu equipo y corte listo para CFDI 4.0
           </p>
         </div>
         {!session && role === 'ADMIN_OFFICE' && (
@@ -563,11 +566,15 @@ export function ComercioView({
               <span>Historial de cobros verificados (CEP Banxico)</span>
             </h2>
             <p className="mt-0.5 text-xs text-[#57534E]">
-              Cada pago queda sellado con la clave oficial de Banxico para evitar comprobantes falsos
+              Comprobantes sellados con clave oficial Banxico (CEP) para ventas en mostrador, WhatsApp y conciliación contable CFDI 4.0 (forma de pago 03)
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-lg border border-[#0F5132]/20 bg-[#ECF5F0] px-2.5 py-1 text-[11px] font-medium text-[#0F5132] tabular-nums">
+              Liquidado: ${settledTotalMxn.toFixed(2)} MXN · CFDI 4.0 (03)
+            </span>
+
             <div className="inline-flex rounded-lg border border-stone-900/10 bg-[#EFECE5] p-0.5">
               <button
                 type="button"
@@ -588,6 +595,16 @@ export function ComercioView({
                 Tabla
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={onDownloadShiftCutCsv}
+              disabled={loading}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-900/15 bg-white px-3 text-xs font-medium text-[#171614] hover:bg-[#EFECE5] transition-colors ease-sellomx disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5 text-[#0F5132]" strokeWidth={1.5} />
+              <span>Descargar corte CEP (CSV)</span>
+            </button>
 
             <button
               type="button"

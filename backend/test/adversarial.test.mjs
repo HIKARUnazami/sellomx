@@ -96,7 +96,7 @@ async function runAdversarialSuite() {
     // 01. health_and_ed25519_pubkey
     const health = await waitForHealth();
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.0.0-hardened');
+    assert.equal(health.version, '1.0.0');
     assert.equal(health.ledgerIntegrity.valid, true);
     assert.ok(health.serverPublicKeyPem.includes('BEGIN PUBLIC KEY'));
     console.log('01) health_and_ed25519_pubkey PASS');
@@ -432,6 +432,96 @@ async function runAdversarialSuite() {
     assert.equal(ledgerTampered.integrity.brokenAtBlock, 1);
     console.log('16) sqlite_1byte_tamper_detected PASS');
 
+    // Restaurar bloque 1 tras prueba de manipulación para continuar pruebas de solo lectura
+    const restoreDb = new Database(TEST_DB);
+    restoreDb.prepare('UPDATE audit_ledger_blocks SET amount_mxn = 100 WHERE block_index = 1').run();
+    restoreDb.close();
+    const ledgerRestored = await (await fetch(`${BASE}/api/ledger`)).json();
+    assert.equal(ledgerRestored.integrity.valid, true);
+
+    // 17. shift_cut_json_signed_ed25519
+    const cutJsonRes = await fetch(`${BASE}/api/reports/shift-cut`);
+    assert.equal(cutJsonRes.status, 200);
+    assert.equal(cutJsonRes.headers.get('cache-control'), 'no-store');
+    const cutJson = await cutJsonRes.json();
+    assert.equal(cutJson.totalSettledCount, 2);
+    assert.equal(cutJson.totalSettledMxn, 550);
+    assert.equal(cutJson.totalDuplicateFlaggedCount, 1);
+    assert.equal(cutJson.cfdiPaymentFormCode, '03');
+    assert.equal(cutJson.ledgerIntegrity.valid, true);
+    assert.ok(Array.isArray(cutJson.rows) && cutJson.rows.length === 4);
+
+    const { cutSignatureEd25519, ...canonicalSummary } = cutJson;
+    assert.ok(typeof cutSignatureEd25519 === 'string' && cutSignatureEd25519.length > 20);
+    const srvPubKey = crypto.createPublicKey(health.serverPublicKeyPem);
+    const sigOk = crypto.verify(
+      null,
+      Buffer.from(JSON.stringify(canonicalSummary), 'utf8'),
+      srvPubKey,
+      Buffer.from(cutSignatureEd25519, 'base64')
+    );
+    assert.equal(sigOk, true);
+    console.log('17) shift_cut_json_signed_ed25519 PASS');
+
+    // 18. shift_cut_csv_formula_injection_neutralized
+    const { session: sCsv } = await createSession('5566778899', '8888', 'SEC_REPARTO');
+    const injIntentRes = await fetch(`${BASE}/api/intents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: sCsv.sessionId,
+        channel: 'QR',
+        amountMxn: 25,
+        concept: "=CMD|' /C calc'!A0",
+        expirationSeconds: 120,
+      }),
+    });
+    assert.equal(injIntentRes.status, 201);
+    const injIntent = await injIntentRes.json();
+
+    const whInj = buildSignedWebhookRequest(
+      {
+        type: 'codi.qr.payment_received',
+        transactionId: '01CSVINJTX0000000000000001',
+        codiQrId: injIntent.codiQrId,
+        numRef: injIntent.numRef,
+        amount: 25,
+        datePaid: Math.floor(Date.now() / 1000),
+        metadata: {
+          trackingKey: 'BANXICO-CEP-CSV-INJ-01',
+          externalMetadata: { ephemeralIntentId: injIntent.intentId },
+        },
+      },
+      'wh_csv_inj_01'
+    );
+    const whInjRes = await fetch(`${BASE}/api/webhooks/pey`, {
+      method: 'POST',
+      headers: whInj.headers,
+      body: whInj.rawBody,
+    });
+    assert.equal(whInjRes.status, 200);
+
+    const cutCsvRes = await fetch(`${BASE}/api/reports/shift-cut?format=csv`);
+    assert.equal(cutCsvRes.status, 200);
+    assert.equal(cutCsvRes.headers.get('cache-control'), 'no-store');
+    assert.ok((cutCsvRes.headers.get('content-type') || '').includes('text/csv'));
+    assert.ok((cutCsvRes.headers.get('content-disposition') || '').includes('sellomx_corte_cep_'));
+
+    const csvBuf = Buffer.from(await cutCsvRes.arrayBuffer());
+    assert.equal(csvBuf[0], 0xef);
+    assert.equal(csvBuf[1], 0xbb);
+    assert.equal(csvBuf[2], 0xbf);
+    const csvText = csvBuf.slice(3).toString('utf8');
+    const firstLine = csvText.split(/\r?\n/)[0];
+    assert.equal(
+      firstLine,
+      'registro_num,fecha_utc,fecha_cdmx,estado,monto_mxn,clave_cep_banxico,forma_pago_cfdi,canal,concepto,folio_pey,hash_bloque_sha256,cadena_integra'
+    );
+    assert.ok(csvText.includes('BANXICO-CEP-CSV-INJ-01'));
+    assert.ok(csvText.includes("'=CMD|' /C calc'!A0"));
+    assert.equal(csvText.includes(',=CMD'), false);
+    console.log('18) shift_cut_csv_formula_injection_neutralized PASS');
+
     // G4. Benchmark SLA Kill-Switch E2E (n = 80, p95 < 20 ms)
     const latencies = [];
     for (let i = 0; i < 80; i++) {
@@ -454,7 +544,7 @@ async function runAdversarialSuite() {
     console.log(`G4 BENCHMARK (n=80): p50=${p50.toFixed(2)}ms, p95=${p95.toFixed(2)}ms, p99=${p99.toFixed(2)}ms`);
     assert.ok(p95 < 20, `p95 (${p95.toFixed(2)} ms) superó el umbral de 20 ms`);
 
-    console.log('\nALL 16 ADVERSARIAL TESTS + BENCHMARK PASSED!');
+    console.log('\nALL 18 ADVERSARIAL TESTS + BENCHMARK PASSED!');
   } finally {
     if (proc.exitCode === null) {
       proc.kill('SIGTERM');

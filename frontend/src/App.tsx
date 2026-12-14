@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import {
   apiRequest,
+  downloadShiftCutCsv,
   fetchDuplicateIncidents,
   fetchHealth,
   fetchIntents,
@@ -513,6 +514,27 @@ export default function App() {
     }
   }
 
+  async function handleDownloadShiftCutCsv() {
+    setLoading(true);
+    try {
+      const { blob, filename } = await downloadShiftCutCsv();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBanner({
+        type: 'ok',
+        text: 'Corte de caja CEP descargado (listo para contabilidad y CFDI 4.0 · forma de pago 03)',
+      });
+    } catch (err) {
+      setBanner({ type: 'err', text: formatFriendlyError((err as Error).message) });
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const printableVaultJson = useMemo(() => {
     if (!session || !vault) return '';
     return JSON.stringify({ sessionId: session.sessionId, vault });
@@ -648,6 +670,7 @@ export default function App() {
                 blocks={blocks}
                 integrity={integrity}
                 onRefreshLedger={refreshLedger}
+                onDownloadShiftCutCsv={handleDownloadShiftCutCsv}
                 incidents={incidents}
                 onResolveIncident={handleResolveIncident}
                 loading={loading}

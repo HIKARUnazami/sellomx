@@ -13,6 +13,7 @@ import {
   hashDuressPin,
   saltedIdentityHash,
   sha256Hex,
+  signLedgerBlock,
   verifyColdKeySignature,
   verifyDuressPin,
 } from './crypto';
@@ -97,6 +98,31 @@ function isNonceAlreadyUsed(nonce: string): boolean {
   return Boolean(row);
 }
 
+function formatCdmxTimestamp(unixSec: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(unixSec * 1000));
+  const map: Record<string, string> = {};
+  for (const p of parts) map[p.type] = p.value;
+  return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
+}
+
+function sanitizeCsvCell(val: unknown): string {
+  const raw = val === null || val === undefined ? '' : String(val);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
 async function setup() {
   await app.register(helmet, {
     contentSecurityPolicy: {
@@ -130,7 +156,7 @@ async function setup() {
     return {
       ok: true,
       service: 'SelloMX Backend',
-      version: '2.0.0-hardened',
+      version: '1.0.0',
       mode: config.peyApiKey && !config.peyApiKey.startsWith('reemplaza_') ? 'PEY_PRODUCTION' : 'LOCAL_SIMULATION',
       serverPublicKeyPem: SERVER_PUBLIC_KEY_PEM,
       ledgerIntegrity: integrity,
@@ -1044,6 +1070,131 @@ async function setup() {
     const blocks = db.prepare('SELECT * FROM audit_ledger_blocks ORDER BY block_index DESC LIMIT 50').all();
     const integrity = verifyLedgerIntegrity();
     return { integrity, blocks };
+  });
+
+  // 8. Corte de turno CEP para conciliación y CFDI 4.0 (solo lectura, forma de pago 03)
+  app.get('/api/reports/shift-cut', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const query = (request.query || {}) as { format?: string };
+    const format = query.format === 'csv' ? 'csv' : 'json';
+
+    const rawRows = db
+      .prepare(
+        `SELECT b.block_index, b.tx_id_pey, b.intent_id, b.tracking_key_spei, b.codi_qr_id,
+                b.amount_mxn, b.date_paid_unix, b.event_status, b.block_hash, b.created_at,
+                p.channel, p.concept
+         FROM audit_ledger_blocks b
+         LEFT JOIN payment_intents p ON b.intent_id = p.intent_id
+         ORDER BY b.block_index ASC`
+      )
+      .all() as Array<{
+      block_index: number;
+      tx_id_pey: string;
+      intent_id: string | null;
+      tracking_key_spei: string;
+      codi_qr_id: string;
+      amount_mxn: number;
+      date_paid_unix: number;
+      event_status: string;
+      block_hash: string;
+      created_at: number;
+      channel: string | null;
+      concept: string | null;
+    }>;
+
+    const ledgerIntegrity = verifyLedgerIntegrity();
+    const generatedAtIso = new Date().toISOString();
+    let totalSettledCount = 0;
+    let settledSum = 0;
+    let totalDuplicateFlaggedCount = 0;
+
+    const rows = rawRows.map((r) => {
+      if (r.event_status === 'SETTLED') {
+        totalSettledCount += 1;
+        settledSum += Number(r.amount_mxn || 0);
+      } else if (r.event_status === 'DUPLICATE_FLAGGED') {
+        totalDuplicateFlaggedCount += 1;
+      }
+      const ts = r.date_paid_unix || r.created_at;
+      return {
+        blockIndex: r.block_index,
+        dateUtcIso: new Date(ts * 1000).toISOString(),
+        dateCdmx: formatCdmxTimestamp(ts),
+        eventStatus: r.event_status,
+        amountMxn: Number(Number(r.amount_mxn || 0).toFixed(2)),
+        trackingKeySpei: r.tracking_key_spei,
+        cfdiPaymentFormCode: '03',
+        channel: r.channel || 'QR',
+        concept: r.concept || 'Cobro CoDi verificado',
+        txIdPey: r.tx_id_pey,
+        codiQrId: r.codi_qr_id,
+        blockHash: r.block_hash,
+      };
+    });
+
+    const totalSettledMxn = Number(settledSum.toFixed(2));
+    const cfdiPaymentFormCode = '03';
+
+    if (format === 'csv') {
+      const headers = [
+        'registro_num',
+        'fecha_utc',
+        'fecha_cdmx',
+        'estado',
+        'monto_mxn',
+        'clave_cep_banxico',
+        'forma_pago_cfdi',
+        'canal',
+        'concepto',
+        'folio_pey',
+        'hash_bloque_sha256',
+        'cadena_integra',
+      ];
+      const integrityFlag = ledgerIntegrity.valid ? 'SI' : 'NO';
+      const lines = [
+        headers.join(','),
+        ...rows.map((r) =>
+          [
+            r.blockIndex,
+            r.dateUtcIso,
+            r.dateCdmx,
+            r.eventStatus,
+            r.amountMxn.toFixed(2),
+            r.trackingKeySpei,
+            r.cfdiPaymentFormCode,
+            r.channel,
+            r.concept,
+            r.txIdPey || r.codiQrId,
+            r.blockHash,
+            integrityFlag,
+          ]
+            .map(sanitizeCsvCell)
+            .join(',')
+        ),
+      ];
+      const csvDate = formatCdmxTimestamp(Math.floor(Date.now() / 1000)).slice(0, 10);
+      const csvBody = `\uFEFF${lines.join('\r\n')}\r\n`;
+      return reply
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header('Content-Disposition', `attachment; filename="sellomx_corte_cep_${csvDate}.csv"`)
+        .header('Cache-Control', 'no-store')
+        .send(csvBody);
+    }
+
+    const summaryPayload = {
+      generatedAtIso,
+      totalSettledCount,
+      totalSettledMxn,
+      totalDuplicateFlaggedCount,
+      cfdiPaymentFormCode,
+      ledgerIntegrity,
+      rows,
+    };
+    const cutSignatureEd25519 = signLedgerBlock(JSON.stringify(summaryPayload));
+    return {
+      ...summaryPayload,
+      cutSignatureEd25519,
+    };
   });
 
   await app.listen({ port: config.port, host: config.host });

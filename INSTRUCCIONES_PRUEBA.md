@@ -19,11 +19,11 @@ Al abrir la aplicación web, la barra superior **Recorrido interactivo de prueba
 2. Pulsa **Copiar código de acceso**.
 3. Cambia en el menú lateral al perfil **Celular de reparto o caja**, pega el código y pulsa **Conectar celular**. Este perfil opera únicamente dentro del tope autorizado por la oficina y nunca tiene acceso a la llave maestra `.sellokey`.
 
-### Paso 3: Emitir y confirmar un cobro CoDi® de `$0.01 MXN`
-1. En **Cobros e historial**, elige **Código QR** (o **Aviso al celular** a 10 dígitos), selecciona **`$0.01`** y pulsa **Crear cobro CoDi (6 minutos)**.
+### Paso 3: Emitir y confirmar un cobro CoDi® de `$0.01 MXN` (Confirmación ciega y Corte CEP)
+1. En **Cobros e historial**, elige **Código QR** (o **Aviso al celular** a 10 dígitos), selecciona **`$0.01`** y pulsa **Crear cobro CoDi (6 minutos)** (QR dinámico por transacción contra calcomanías falsas en mostrador).
 2. Escanea el QR desde tu aplicación bancaria CoDi® y confirma el pago de `$0.01 MXN`.
-3. En segundos, el backend valida la firma del webhook de Pey y actualiza la vista en vivo a **Cobro confirmado · Puedes entregar**, registrando la **Clave Banxico (CEP)** en **Historial de cobros verificados**.
-4. Pulsa **Revisar comprobantes** para validar en vivo la integridad criptográfica de toda la bitácora.
+3. En segundos, el backend valida la firma del webhook de Pey y actualiza la vista en vivo a **Cobro confirmado · Puedes entregar** (confirmación ciega para empleados sin mostrar saldos ni banca), registrando la **Clave Banxico (CEP)** en **Historial de cobros verificados**.
+4. Pulsa **Revisar comprobantes** para validar en vivo la integridad criptográfica de toda la bitácora, o **Descargar corte CEP (CSV)** para obtener tu reporte listo para contabilidad y **CFDI 4.0 (forma de pago `03`)**.
 
 ### Paso 4: Escudo contra pagos repetidos
 - Si un mismo código QR vigente recibe un segundo pago antes de expirar, SelloMX detiene la operación como **Pago repetido detenido · No entregar dos veces**, previene entregas duplicadas y abre un registro en **Pagos repetidos por revisar** con la clave CEP para devolución bancaria.
@@ -32,4 +32,4 @@ Al abrir la aplicación web, la barra superior **Recorrido interactivo de prueba
 1. Regresa al perfil **Oficina (Dueño)** → **Seguridad y respaldos**.
 2. Introduce tu contraseña de respaldo en **Bloqueo de emergencia (Kill-Switch)** y pulsa **Bloquear celulares y cobros ahora**.
 3. Todos los celulares vinculados y cobros activos pasan de inmediato a estado **Bloqueada por emergencia** e impiden nuevos cobros.
-4. *(Opcional)* Selecciona **¿Perdiste tu llave de respaldo?** para consultar las 3 vías de recuperación sin custodia (persona de confianza, validación bancaria de `$0.01 MXN` o hoja impresa).
+4. *(Opcional)* Selecciona **¿Perdiste tu llave de respaldo?** para consultar las 3 vías de recuperación directa con tu cuenta y equipo (persona de confianza, validación bancaria de `$0.01 MXN` o hoja impresa).

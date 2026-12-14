@@ -140,7 +140,7 @@ export function EscudoView({
                 {pairedTerminal ? `Equipo conectado: ${pairedTerminal.terminalLabel}` : 'Este celular aún no está conectado'}
               </h2>
               <p className="text-xs leading-relaxed text-[#57534E]">
-                Desde aquí tu repartidor o cajero puede cobrar con CoDi dentro de los montos que autorizó el dueño. Si reportan el robo del teléfono en la oficina, este celular queda bloqueado al instante.
+                Desde aquí tu repartidor o cajero emite códigos CoDi dinámicos dentro de los montos que autorizó la oficina y recibe confirmación ciega al instante (<strong className="font-medium text-[#171614]">Cobro confirmado · Puedes entregar</strong>), sin acceso a tu saldo ni a tu banca. Si reportan el robo del teléfono en la oficina, este celular queda bloqueado al instante.
               </p>
             </div>
           </div>
