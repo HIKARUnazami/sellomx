@@ -1,0 +1,34 @@
+# Variables de entorno y secretos (BLOQUEO DURO)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+*.pem
+*.key
+*.sellokey
+*secret*
+*credentials*
+
+# Bases de datos SQLite y archivos temporales
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/data/
+data/
+
+# Documentacion interna de trabajo (respaldada en Drive)
+docs/
+
+# Dependencias y builds
+node_modules/
+dist/
+build/
+.vercel/
+.railway/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

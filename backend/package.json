@@ -1,0 +1,32 @@
+{
+  "name": "sellomx-backend",
+  "version": "1.0.0",
+  "description": "Backend de SelloMX: Capa de seguridad transaccional efímera, bitácora hash-chained y Kill-Switch sobre CoDi y API de Pey",
+  "main": "dist/server.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "node test/e2e.test.mjs"
+  },
+  "dependencies": {
+    "@fastify/cors": "^8.5.0",
+    "@fastify/helmet": "^11.1.1",
+    "@fastify/rate-limit": "^9.1.0",
+    "better-sqlite3": "^12.11.1",
+    "dotenv": "^16.4.5",
+    "fastify": "^4.28.1",
+    "standardwebhooks": "^1.0.0",
+    "ulid": "^2.3.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/node": "^18.19.50",
+    "tsx": "^4.19.1",
+    "typescript": "^5.6.2"
+  }
+}
