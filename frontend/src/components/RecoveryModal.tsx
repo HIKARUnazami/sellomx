@@ -168,7 +168,7 @@ export function RecoveryModal({
           {challenge && (
             <div className="mt-2 rounded-lg border border-stone-900/10 bg-white p-3.5 flex flex-col sm:flex-row gap-4 items-center">
               <div className="rounded-lg border border-stone-900/10 bg-white p-2">
-                <QRCodeSVG value={challenge.qrPayload} size={112} />
+                <QRCodeSVG value={challenge.qrPayload} size={168} level="L" includeMargin />
               </div>
               <div className="space-y-1.5 text-xs flex-1">
                 <p className="font-medium text-[#171614]">

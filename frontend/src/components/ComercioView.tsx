@@ -378,11 +378,21 @@ export function ComercioView({
                 </div>
 
                 <div className="p-6 grid gap-6 sm:grid-cols-12 items-center">
-                  <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4">
+                  <div className="sm:col-span-6 flex flex-col items-center justify-center rounded-xl border border-stone-900/10 bg-[#FAFAF7] p-4">
                     {activeIntent.channel === 'QR' ? (
-                      <div className="rounded-lg bg-white p-3 border border-stone-900/10">
-                        <QRCodeSVG value={activeIntent.qrPayload || activeIntent.codiQrId || 'CoDi'} size={172} />
-                      </div>
+                      <>
+                        <div className="rounded-lg bg-white p-2 border border-stone-900/10">
+                          <QRCodeSVG
+                            value={activeIntent.qrPayload || activeIntent.codiQrId || 'CoDi'}
+                            size={220}
+                            level="L"
+                            includeMargin
+                          />
+                        </div>
+                        <p className="mt-2.5 text-center text-[11px] leading-snug text-[#57534E]">
+                          Escanéalo desde la sección <strong className="font-medium text-[#171614]">CoDi®</strong> de tu app bancaria (no con la cámara normal).
+                        </p>
+                      </>
                     ) : (
                       <div className="flex h-[196px] flex-col items-center justify-center text-center space-y-2">
                         <Smartphone className="h-10 w-10 text-[#0F5132]" strokeWidth={1.5} />
@@ -392,7 +402,7 @@ export function ComercioView({
                     )}
                   </div>
 
-                  <div className="sm:col-span-7 space-y-4">
+                  <div className="sm:col-span-6 space-y-4">
                     <div>
                       <p className="text-xs text-[#57534E]">{activeIntent.concept}</p>
                       <p className="mt-1 text-[32px] font-medium leading-none tracking-[-0.02em] text-[#171614] tabular-nums">
