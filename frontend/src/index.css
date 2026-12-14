@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-paper: #f6f5f1;
+    --bg-sidebar: #f0ede6;
+    --bg-surface: #ffffff;
+    --bg-elevated: #efece5;
+    --ink-primary: #171614;
+    --ink-secondary: #57534e;
+    --ink-muted: #78716c;
+    --hairline: rgba(23, 22, 20, 0.09);
+    --accent-jade: #0f5132;
+    --accent-crimson: #b91c1c;
+    --accent-ochre: #b45309;
+  }
+
+  html,
+  body {
+    background-color: var(--bg-paper);
+    color: var(--ink-primary);
+    font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid #0f5132;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.ease-sellomx {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-duration: 160ms;
+}
+
+/* Micro-retícula sutil exclusiva para la cabecera del comprobante efímero CoDi */
+.security-slip-bg {
+  background-color: #faf9f5;
+  background-image:
+    linear-gradient(to right, rgba(23, 22, 20, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(23, 22, 20, 0.035) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.print-kit-only {
+  display: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-kit-only {
+    display: block !important;
+    background: #ffffff !important;
+    color: #171614 !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
