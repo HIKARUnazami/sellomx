@@ -1,4 +1,4 @@
-# Guía de Prueba — SelloMX
+# Guía de Prueba: SelloMX
 
 ## 1. Requisitos previos
 - Navegador moderno (Chrome, Safari, Firefox o Edge) en computadora o teléfono móvil.

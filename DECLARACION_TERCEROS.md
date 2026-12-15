@@ -7,14 +7,14 @@ El código fuente de SelloMX (`backend/` y `frontend/`), la integración con el 
 Todas las dependencias declaradas en el proyecto se utilizan bajo sus licencias originales:
 
 - **Backend (`backend/package.json`)**
-  - `fastify`, `@fastify/cors`, `@fastify/helmet`, `@fastify/rate-limit` (MIT) — servidor HTTP, cabeceras de seguridad y limitación de tasa.
-  - `standardwebhooks` (MIT) y `node:crypto` (Node.js) — verificación HMAC-SHA256 en tiempo constante (`timingSafeEqual`), `HKDF-SHA256`, `scryptSync`, `Ed25519`, `ECDSA P-256` y `SHA-256`.
-  - `better-sqlite3` (MIT) — motor SQLite embebido en modo WAL con transacciones `BEGIN IMMEDIATE`.
-  - `ulid`, `zod`, `dotenv`, `typescript`, `tsx` (MIT / BSD) — identificadores ordenables, validación de esquemas y compilación.
+  - `fastify`, `@fastify/cors`, `@fastify/helmet`, `@fastify/rate-limit` (MIT): servidor HTTP, cabeceras de seguridad y limitación de tasa.
+  - `standardwebhooks` (MIT) y `node:crypto` (Node.js): verificación HMAC-SHA256 en tiempo constante (`timingSafeEqual`), `HKDF-SHA256`, `scryptSync`, `Ed25519`, `ECDSA P-256` y `SHA-256`.
+  - `better-sqlite3` (MIT): motor SQLite embebido en modo WAL con transacciones `BEGIN IMMEDIATE`.
+  - `ulid`, `zod`, `dotenv`, `typescript`, `tsx` (MIT / BSD): identificadores ordenables, validación de esquemas y compilación.
 - **Frontend (`frontend/package.json`)**
-  - `react`, `react-dom`, `vite`, `tailwindcss`, `lucide-react` (MIT / ISC) — interfaz web y sistema visual.
-  - `qrcode.react` (ISC) — renderizado de códigos QR en el navegador.
-  - Web Crypto API (estándar W3C del navegador) — generación, cifrado y firma local de la llave `.sellokey`.
+  - `react`, `react-dom`, `vite`, `tailwindcss`, `lucide-react` (MIT / ISC): interfaz web y sistema visual.
+  - `qrcode.react` (ISC): renderizado de códigos QR en el navegador.
+  - Web Crypto API (estándar W3C del navegador): generación, cifrado y firma local de la llave `.sellokey`.
 - **Servicios de infraestructura**
   - **API CoDi® de Pey (`https://api.pey.mx`)** sobre CoDi® / SPEI® de Banxico, consumida conforme a sus Términos y Condiciones.
   - Alojamiento HTTPS gestionado (**Railway** para el backend y **Vercel** para el frontend).
